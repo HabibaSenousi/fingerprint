@@ -1,14 +1,3 @@
----
-title: Fingerprint
-emoji: ⌨️
-colorFrom: blue
-colorTo: green
-sdk: docker
-app_port: 10000
-pinned: false
-short_description: Keystroke-timing Parkinson's screening (research prototype)
----
-
 # Fingerprint: keystroke-based Parkinson screening (Intro to AI project)
 
 Flask backend + SQLite + plain HTML/CSS/JS frontend. The server uses the project's real code:
@@ -30,14 +19,15 @@ person-level results, bootstrap and permutation tests) and saves them to `models
 To retrain: delete the `models/` folder.
 
 ## Put it online
-See **DEPLOY.md**: GitHub + Render (free), Dockerfile and `render.yaml` included, production server = gunicorn.
+Free, no card: **DEPLOY_PYTHONANYWHERE.md** (live at `https://<username>.pythonanywhere.com`).
+Any Docker host (Render, etc.): **DEPLOY.md**, Dockerfile and `render.yaml` included, production server = gunicorn.
 
 ## Tests
 ```
 pip install -r requirements-dev.txt
 python -m pytest
 ```
-19 automated tests cover feature extraction, registration/consent, login, rate limiting, JSON-only writes,
+20 automated tests cover feature extraction, registration/consent, login, rate limiting, JSON-only writes,
 security headers, scoring and the 20-window rule, data export, account deletion, the monitoring agent
 and the doctor search (including the backup map server and cache).
 

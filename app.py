@@ -38,7 +38,8 @@ LIMITS = {"/api/login": (10, 300), "/api/register": (5, 3600), "/api/test": (40,
           "/api/places": (30, 600), "/api/account/delete": (5, 3600), "/api/agent/token": (10, 3600)}
 _HITS = defaultdict(deque)
 CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-       "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://nominatim.openstreetmap.org; "
+       "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://nominatim.openstreetmap.org "
+       "https://overpass-api.de https://overpass.kumi.systems https://overpass.private.coffee; "
        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 
 @app.before_request
@@ -421,7 +422,10 @@ def places():
             return jsonify(elements=els)
         except Exception as e:  # busy server, timeout or network problem: try the next mirror
             last = getattr(e, "code", None) or type(e).__name__
-    return jsonify(error=f"All map servers are busy right now ({last}). Try again in a minute, or use the Google Maps buttons below."), 503
+    # `query` + `mirrors` let the browser try the map servers itself (needed on hosts that block
+    # outgoing requests, e.g. PythonAnywhere's free plan)
+    return jsonify(error=f"All map servers are busy right now ({last}). Try again in a minute, or use the Google Maps buttons below.",
+                   query=places_query(lat, lon, r), mirrors=OVERPASS), 503
 
 # ---------------- pages ----------------
 PAGES = {"": "index.html", "login": "login.html", "register": "register.html",

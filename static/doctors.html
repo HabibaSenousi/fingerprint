@@ -61,7 +61,11 @@ function rank(elements,lat,lon){const seen=new Set(),out=[];
 /* the Fingerprint server fetches OpenStreetMap data (tries backup map servers, caches for 1 hour) */
 async function overpass(lat,lon,r){const ctl=new AbortController(),t=setTimeout(()=>ctl.abort(),90000);
  try{const res=await fetch(`/api/places?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&r=${r}`,{signal:ctl.signal}),j=await res.json().catch(()=>({}));
-  if(!res.ok)throw new Error(j.error||"The map search failed ("+res.status+"). Try again in a minute, or use the Google Maps buttons below.");return j.elements||[]}
+  if(res.ok)return j.elements||[];
+  /* server could not reach the map service (some free hosts block it): ask the map servers directly */
+  for(const m of (j.query&&j.mirrors)||[]){try{const d=await fetch(m,{method:"POST",body:new URLSearchParams({data:j.query}),signal:ctl.signal});
+   if(d.ok)return (await d.json()).elements||[]}catch(e){if(e.name==="AbortError")throw e}}
+  throw new Error(j.error||"The map search failed ("+res.status+"). Try again in a minute, or use the Google Maps buttons below.")}
  catch(e){if(e.name==="AbortError")throw new Error("The map search took too long. Try a smaller radius, or use the Google Maps buttons below.");throw e}
  finally{clearTimeout(t)}}
 

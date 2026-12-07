@@ -135,3 +135,16 @@ def test_places_falls_back_to_backup_server(client, monkeypatch):
     assert r.status_code == 200 and len(r.get_json()["elements"]) == 1 and len(calls) == 2
     client.get("/api/places?lat=30.0&lon=31.0&r=5000")
     assert len(calls) == 2                                      # second search served from the cache
+
+
+def test_places_gives_browser_fallback_when_server_is_blocked(client, monkeypatch):
+    import urllib.error
+
+    def blocked(req, timeout=0):  # e.g. a free host whose proxy blocks the map servers
+        raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", None, None)
+
+    monkeypatch.setattr(fp.urllib.request, "urlopen", blocked)
+    fp._PLACES_CACHE.clear()
+    r = client.get("/api/places?lat=30.0&lon=31.0&r=5000")
+    j = r.get_json()
+    assert r.status_code == 503 and "out:json" in j["query"] and j["mirrors"] == fp.OVERPASS

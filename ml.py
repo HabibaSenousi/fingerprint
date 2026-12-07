@@ -35,8 +35,8 @@ def model_defs():
         from xgboost import XGBClassifier
         defs["XGBoost"] = make_pipeline(SimpleImputer(strategy="median"), XGBClassifier(
             n_estimators=200, max_depth=4, learning_rate=0.1, random_state=42))
-    except ImportError:
-        print("!! xgboost is not installed -> XGBoost skipped (pip install xgboost)")
+    except Exception:  # not installed, or its OpenMP library is missing: the other models still work
+        print("!! xgboost is not available -> XGBoost skipped (pip install xgboost)")
     return defs
 
 
