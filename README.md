@@ -1,3 +1,14 @@
+---
+title: Fingerprint
+emoji: ⌨️
+colorFrom: blue
+colorTo: green
+sdk: docker
+app_port: 10000
+pinned: false
+short_description: Keystroke-timing Parkinson's screening (research prototype)
+---
+
 # Fingerprint: keystroke-based Parkinson screening (Intro to AI project)
 
 Flask backend + SQLite + plain HTML/CSS/JS frontend. The server uses the project's real code:
