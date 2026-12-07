@@ -1,0 +1,12 @@
+# Render Blueprint: New > Blueprint > pick this repo > Apply
+services:
+  - type: web
+    name: fingerprint
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: PRODUCTION
+        value: "1"
+      - key: FINGERPRINT_SECRET
+        generateValue: true

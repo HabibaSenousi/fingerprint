@@ -1,0 +1,111 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;800&family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet"><link rel="stylesheet" href="/static/style.css"><title>Performance Lab · Fingerprint</title></head>
+<body><nav></nav><main>
+<span class="tag">Performance lab</span>
+<h1>Every number,<br><em>explained honestly.</em></h1>
+<p class="lead">Everything here is measured from the project’s own data with person-wise 5-fold cross-validation (a person never appears in both train and test). Each metric shows our value, what chance would give, what perfect would give, and what it means.</p>
+<div id="verdict"></div>
+<div class="pills" id="mp"></div>
+<div class="pills" id="lp"><span class="pill on" data-l="window">Window level (each 200-keystroke window)</span><span class="pill" data-l="user">Person level (average of a person’s windows)</span></div>
+<div class="grid" id="hd"></div>
+
+<h2 style="margin-top:34px">1 · Metric encyclopedia</h2>
+<div class="grid" id="enc"></div>
+
+<h2 style="margin-top:34px">2 · Where do our mistakes come from?</h2>
+<div class="grid"><div class="card"><div class="cmx" id="cmx"></div></div><div class="card" id="cmt"></div></div>
+
+<h2 style="margin-top:34px">3 · Bias, variance and fit</h2>
+<div class="grid"><div class="card"><h3>Learning curve (AUC)</h3><svg id="lc" viewBox="0 0 340 230" width="100%"></svg><div class="chips" id="lcl"></div></div><div class="card" id="bv"></div></div>
+<div class="card"><h3>What a good fit looks like</h3><div class="wrapx"><table><tr><th>Regime</th><th>Train AUC</th><th>Test AUC</th><th>Meaning</th></tr>
+<tr><td><b>High bias</b> (underfit)</td><td>low</td><td>low</td><td>Model too simple or features carry no signal: it cannot even fit the data it saw.</td></tr>
+<tr><td><b>High variance</b> (overfit)</td><td>high</td><td>much lower</td><td>Model memorises training people, fails on new people. Big gap between the two.</td></tr>
+<tr><td><b>Perfect fitting</b></td><td>high</td><td>≈ same, high</td><td>Learns real patterns that carry over to new people. Curves converge near 1.0.</td></tr></table></div></div>
+
+<h2 style="margin-top:34px">4 · Is it better than luck?</h2>
+<div class="grid" id="luck"></div>
+
+<h2 style="margin-top:34px">5 · Threshold explorer</h2>
+<div class="card"><p class="lead" style="margin-top:0">A model outputs a probability; you choose the cut-off. Lower it to catch more patients (fewer false negatives, more false alarms). Raise it for the opposite.</p>
+<input type="range" id="th" min="0" max="16" value="8"><div class="chips" id="thv" style="margin:14px 0"></div><svg id="ths" viewBox="0 0 640 200" width="100%"></svg><div class="chips"><span class="chip" style="border-color:#6fb3c4">sensitivity</span><span class="chip" style="border-color:#E09F3E">specificity</span><span class="chip" style="border-color:#ff7a59">F1</span></div><div class="note" id="thn"></div></div>
+
+<h2 style="margin-top:34px">6 · Calibration and separation</h2>
+<div class="grid"><div class="card"><h3>Reliability diagram</h3><svg id="cal" viewBox="0 0 320 300" width="100%"></svg><p class="lead" style="font-size:.82rem;margin:0">If the model says 70%, about 70% of those windows should truly be Parkinson’s. Points on the diagonal = perfectly calibrated.</p></div>
+<div class="card"><h3>Score distributions</h3><svg id="sh" viewBox="0 0 320 300" width="100%"></svg><p class="lead" style="font-size:.82rem;margin:0">Control (blue) and Parkinson’s (gold) windows should pile up at opposite ends. Heavy overlap means the models cannot tell them apart.</p></div></div>
+
+<h2 style="margin-top:34px">7 · All models side by side</h2>
+<div class="card"><div class="wrapx"><table id="all"></table></div></div>
+<div class="grid"><div class="card"><h3>ROC curves (pooled out-of-fold)</h3><svg id="roc" viewBox="0 0 320 300" width="100%"></svg><div class="chips" id="leg"></div></div>
+<div class="card"><h3>Per-fold results</h3><div class="wrapx"><table id="pf"></table></div><h3 style="margin-top:20px">Feature importance</h3><div id="imp"></div></div></div>
+</main>
+<script src="/static/common.js"></script><script>
+let D,M,names,S={m:null,l:"window"};
+const f3=x=>x.toFixed(3),f2=x=>x.toFixed(2);
+const SEV=["≈ chance or worse","weak","moderate","strong"];
+function sev(v,ch,pf){const s=(v-ch)/(pf-ch);return s<.12?0:s<.4?1:s<.7?2:3}
+function chip(i){return `<span class="sev s${i}">${SEV[i]}</span>`}
+function MDs(L){const b=D.baseline,ds=D.dataset,maj=L==="user"?b.majority_accuracy_users:b.majority_accuracy_windows,pv=L==="user"?ds.prevalence_users:ds.prevalence_windows;
+ return [
+ {k:"accuracy",n:"Accuracy",f:"(TP + TN) / all",ch:maj,pf:1,d:`Share of predictions that are correct. Careful: always guessing the bigger class already scores ${f3(maj)}, so that is the number to beat.`},
+ {k:"balanced_accuracy",n:"Balanced accuracy",f:"(sensitivity + specificity) / 2",ch:.5,pf:1,d:"Accuracy that gives patients and healthy people equal weight, so it is not fooled by class imbalance."},
+ {k:"precision",n:"Precision (PPV)",f:"TP / (TP + FP)",ch:pv,pf:1,d:`When the model says “Parkinson’s”, how often is it right. Guessing at random gives the prevalence (${f3(pv)}).`},
+ {k:"recall",n:"Sensitivity (recall)",f:"TP / (TP + FN)",ch:.5,pf:1,d:"Of the real patients, how many we catch. A miss here (false negative) means a patient told “you’re fine”."},
+ {k:"specificity",n:"Specificity",f:"TN / (TN + FP)",ch:.5,pf:1,d:"Of the healthy people, how many we correctly clear. A miss here is a false alarm."},
+ {k:"f1",n:"F1 score",f:"2·P·R / (P + R)",ch:b.always_positive_f1_windows,pf:1,d:`Balance of precision and recall. Warning: simply flagging everyone as a patient already gives ${f3(b.always_positive_f1_windows)}.`},
+ {k:"auc",n:"ROC AUC",f:"area under TPR vs FPR",ch:.5,pf:1,d:"Chance that a random patient gets a higher score than a random healthy person. 0.5 = coin flip, 1 = perfect ranking, below 0.5 = ranking backwards."},
+ {k:"pr_auc",n:"PR AUC",f:"area under precision vs recall",ch:pv,pf:1,d:"Like AUC but focused on the patient class. Its chance level equals the prevalence."},
+ {k:"mcc",n:"Matthews correlation (MCC)",f:"corr(prediction, truth)",ch:0,pf:1,d:"One number that uses all four cells of the confusion matrix. 0 = no better than random, 1 = perfect, −1 = always wrong."},
+ {k:"kappa",n:"Cohen’s kappa",f:"(acc − chance acc) / (1 − chance acc)",ch:0,pf:1,d:"Agreement with the truth beyond what luck would give. 0 = luck only."},
+ {k:"brier",n:"Brier score",f:"mean (p − truth)²",ch:pv*(1-pv),pf:0,low:1,d:"Error of the probabilities themselves (lower is better). The chance value is a model that always says the prevalence."},
+ {k:"log_loss",n:"Log loss",f:"−mean log(p of truth)",ch:Math.LN2,pf:0,low:1,d:"Punishes confident wrong answers hard. 0.693 = always saying 50%; 0 = perfect."},
+ {k:"fpr",n:"False positive rate",f:"FP / (FP + TN)",ch:.5,pf:0,low:1,d:"Share of healthy people wrongly flagged."},
+ {k:"fnr",n:"False negative rate",f:"FN / (FN + TP)",ch:.5,pf:0,low:1,d:"Share of patients we miss."}]}
+function render(){const m=D.models[S.m],P=m.perf,W=P[S.l==="user"?"user":"window"],ds=D.dataset,b=D.baseline,defs=MDs(S.l);
+ $$("#mp .pill").forEach(p=>p.classList.toggle("on",p.dataset.m===S.m));$$("#lp .pill").forEach(p=>p.classList.toggle("on",p.dataset.l===S.l));
+ const ci=S.l==="user"?P.ci_user_auc:P.ci_window_auc,maj=S.l==="user"?b.majority_accuracy_users:b.majority_accuracy_windows;
+ $("#hd").innerHTML=[[f3(W.accuracy),`accuracy · baseline ${f3(maj)}`],[f3(W.auc),`AUC · 95% CI ${f2(ci[0])} to ${f2(ci[1])}`],[f3(W.recall),"sensitivity · patients caught"],[f3(W.specificity),"specificity · healthy cleared"]].map(([a,c])=>`<div class="card stat"><b>${a}</b><span>${c}</span></div>`).join("");
+ $("#enc").innerHTML=defs.map(d=>{const v=W[d.k],s=d.low?sev(v,d.ch,d.pf):sev(v,d.ch,d.pf);return `<div class="card metric"><div class="top"><span class="nm">${d.n}</span>${chip(s)}</div><div class="val">${f3(v)}</div><p>${d.d}</p><p class="f">${d.f}</p><p><b>Chance:</b> ${f3(d.ch)} &nbsp;·&nbsp; <b>Perfect:</b> ${d.pf}</p></div>`}).join("");
+ const c=W,tot=c.tp+c.fp+c.tn+c.fn,unit=S.l==="user"?"people":"windows";
+ $("#cmx").innerHTML=`<div class="h"></div><div class="h">Predicted control</div><div class="h">Predicted Parkinson’s</div><div class="h">Actual control</div><div class="tn"><b>${c.tn}</b>TN · correct all-clear</div><div class="fp"><b>${c.fp}</b>FP · false alarm</div><div class="h">Actual Parkinson’s</div><div class="fn"><b>${c.fn}</b>FN · missed patient</div><div class="tp"><b>${c.tp}</b>TP · patient caught</div>`;
+ const lean=c.fpr>c.fnr+.05?"false positives (we over-flag healthy people)":c.fnr>c.fpr+.05?"false negatives (we under-flag real patients)":"neither side: errors are balanced between false alarms and misses";
+ $("#cmt").innerHTML=`<h3>Are we closer to true positives or false positives?</h3><p class="lead" style="margin-top:0">At the 0.5 cut-off, out of ${tot} ${unit}: <b>${c.tp}</b> true positives vs <b>${c.fp}</b> false positives; <b>${c.tn}</b> true negatives vs <b>${c.fn}</b> false negatives.</p><p class="lead">Our error leans toward <b class="gt">${lean}</b>. False-positive rate ${f3(c.fpr)}, false-negative rate ${f3(c.fnr)}. Of everything flagged as Parkinson’s, only ${pct(c.precision)} truly was (precision), and of everything cleared, ${pct(c.npv)} truly was healthy (NPV).</p><div class="note">${c.tp>c.fp&&c.tn>c.fn?"More correct calls than mistakes in both classes.":"Mistakes are as common as correct calls in at least one class, which is what a model near chance looks like. A useful screening tool should have TP ≫ FP and TN ≫ FN."}</div>`;
+ /* bias / variance */
+ const gap=P.gap,v=P.fold_std_auc,tr=P.train_auc,te=P.test_auc;
+ const reg=te<.6&&gap>.1?"High variance (overfitting) on top of a weak signal: it memorises the training people but nothing carries over to new people.":te<.6&&tr<.65?"High bias (underfitting): even the training data isn’t fitted well.":gap<.05&&te>.8?"Good fit: train and test agree and are high.":"In between: some generalisation, but a visible gap.";
+ $("#bv").innerHTML=`<h3>Diagnosis</h3><div class="bar"><span>train AUC</span><div class="trk"><i style="left:0;width:${tr*100}%;background:var(--tl)"></i></div><span class="v">${f2(tr)}</span></div><div class="bar"><span>test AUC (new people)</span><div class="trk"><i style="left:0;width:${te*100}%;background:var(--ac)"></i></div><span class="v">${f2(te)}</span></div>
+ <p class="lead"><b>Generalisation gap:</b> ${f3(gap)} (train − test). <b>Variance across folds:</b> std ${f3(v)} (AUC changes this much depending on which people are held out). <b>Bias:</b> test AUC is ${f2(te)} versus a perfect 1.0, so the error floor is high.</p><div class="note ${te<.6?"bad":""}"><b>Verdict:</b> ${reg} Perfect fitting would show train ≈ test and both near 1.0.</div>`;
+ const X=f=>25+(f-.3)/.7*295,Y=a=>205-(a-.4)/.6*195,L=P.learning_curve;
+ let sv=[.5,.6,.7,.8,.9,1].map(a=>`<line x1="25" x2="325" y1="${Y(a)}" y2="${Y(a)}" stroke="rgba(255,243,176,.08)"/><text x="0" y="${Y(a)+3}">${a}</text>`).join("")+L.map(p=>`<text x="${X(p.frac)-10}" y="224">${Math.round(p.frac*100)}%</text>`).join("");
+ for(const [k,col] of [["train","#6fb3c4"],["test","#E09F3E"]])sv+=`<polyline fill="none" stroke="${col}" stroke-width="2.5" points="${L.map(p=>X(p.frac)+","+Math.max(10,Y(p[k]))).join(" ")}"/>`+L.map(p=>`<circle cx="${X(p.frac)}" cy="${Math.max(10,Y(p[k]))}" r="3.5" fill="${col}"/>`).join("");
+ $("#lc").innerHTML=sv;$("#lcl").innerHTML='<span class="chip" style="border-color:#6fb3c4">train AUC</span><span class="chip" style="border-color:#E09F3E">test AUC</span><span class="chip">x = % of training people used</span>';
+ /* luck */
+ const p=P.perm_p_user_auc,sig=p<.05;
+ $("#luck").innerHTML=`<div class="card"><h3>Bootstrap 95% confidence interval</h3><p class="lead" style="margin:0">Person-level AUC = <b>${f3(P.user.auc)}</b>, 95% CI <b>${f2(P.ci_user_auc[0])} to ${f2(P.ci_user_auc[1])}</b>. ${P.ci_user_auc[0]<=.5&&P.ci_user_auc[1]>=.5?"The interval contains 0.5, so we cannot rule out pure chance.":P.ci_user_auc[0]>.5?"Entirely above 0.5.":"Entirely below 0.5."} Resampled over people, so each person counts once.</p></div>
+ <div class="card"><h3>Permutation test</h3><p class="lead" style="margin:0">Shuffling the labels 2,000 times gives an AUC this high ${pct(p)} of the time (<b>p = ${f3(p)}</b>). ${sig?"Below 0.05: unlikely to be luck.":"Not below 0.05, so this result is <b>not statistically distinguishable from guessing</b>."}</p></div>
+ <div class="card"><h3>Versus “always guess the bigger class”</h3><p class="lead" style="margin:0">That lazy rule scores <b>${f3(b.majority_accuracy_users)}</b> accuracy on people. This model scores <b>${f3(P.user.accuracy)}</b>. ${P.user.accuracy>b.majority_accuracy_users+.03?"Better than the lazy baseline.":"It does not beat the lazy baseline."}</p></div>`;
+ /* thresholds */
+ const T=P.thresholds,i=+$("#th").value,t=T[i];$("#th").max=T.length-1;
+ $("#thv").innerHTML=`<span class="chip">cut-off ${t.t}</span><span class="chip">sensitivity ${f3(t.recall)}</span><span class="chip">specificity ${f3(t.specificity)}</span><span class="chip">precision ${f3(t.precision)}</span><span class="chip">F1 ${f3(t.f1)}</span>`;
+ const TX=x=>20+(x-.1)/.8*600,TY=y=>185-y*170;let ts="";for(const [k,col] of [["recall","#6fb3c4"],["specificity","#E09F3E"],["f1","#ff7a59"]])ts+=`<polyline fill="none" stroke="${col}" stroke-width="2" points="${T.map(r=>TX(r.t)+","+TY(r[k])).join(" ")}"/>`;
+ $("#ths").innerHTML=`<line x1="20" x2="620" y1="${TY(.5)}" y2="${TY(.5)}" stroke="rgba(255,243,176,.15)" stroke-dasharray="4"/>`+ts+`<line x1="${TX(t.t)}" x2="${TX(t.t)}" y1="8" y2="185" stroke="#fff3b0" stroke-dasharray="3"/><text x="20" y="198">cut-off 0.1</text><text x="570" y="198">0.9</text>`;
+ const bt=P.best_threshold;$("#thn").textContent=`Best balance between catching patients and clearing healthy people is at cut-off ${bt.t} (sensitivity ${f2(bt.recall)}, specificity ${f2(bt.specificity)}). If both stay close to 0.5 at every cut-off, the model has no real discriminating power to trade off.`;
+ /* calibration & histograms */
+ let cs=`<rect x="30" y="10" width="280" height="260" fill="none" stroke="rgba(255,243,176,.15)"/><line x1="30" y1="270" x2="310" y2="10" stroke="rgba(255,243,176,.3)" stroke-dasharray="4"/><text x="120" y="292">predicted probability</text><text x="0" y="14">true</text>`;
+ cs+=`<polyline fill="none" stroke="#E09F3E" stroke-width="2" points="${P.calibration.map(c=>(30+c.p*280)+","+(270-c.obs*260)).join(" ")}"/>`+P.calibration.map(c=>`<circle cx="${30+c.p*280}" cy="${270-c.obs*260}" r="${3+Math.sqrt(c.n)/9}" fill="#E09F3E" opacity=".8"/>`).join("");$("#cal").innerHTML=cs;
+ const h0=P.score_hist["0"],h1=P.score_hist["1"],mx=Math.max(...h0,...h1);let hs="";[[h0,"#6fb3c4"],[h1,"#E09F3E"]].forEach(([h,col])=>h.forEach((n,j)=>hs+=`<rect x="${20+j*14.5}" y="${270-n/mx*250}" width="13" height="${n/mx*250}" fill="${col}" opacity=".55"/>`));
+ $("#sh").innerHTML=hs+`<text x="20" y="292">0 (control-like)</text><text x="230" y="292">1 (PD-like)</text>`;
+ fx()}
+function init(m){D=m;M=m.models;names=Object.keys(M);S.m=(m.final_model&&M[m.final_model])?m.final_model:names.find(n=>M[n].perf.user.auc===Math.max(...names.map(k=>M[k].perf.user.auc)));
+ const bu=Math.max(...names.map(k=>M[k].perf.user.auc)),bp=Math.min(...names.map(k=>M[k].perf.perm_p_user_auc)),anysig=names.some(k=>M[k].perf.perm_p_user_auc<.05);
+ $("#verdict").innerHTML=`<div class="card"><h2>Reality check</h2><p class="lead" style="margin:0 0 8px">${D.dataset.users} people (${D.dataset.users_parkinson} Parkinson’s, ${D.dataset.users_control} control), ${D.dataset.windows.toLocaleString()} windows, ${D.dataset.features} features. Best person-level AUC across all models: <b class="gt">${f3(bu)}</b>.</p>${D.final_model&&M[D.final_model]?`<p class="lead" style="margin:0 0 8px"><b>${D.final_model}</b>: cross-validated AUC <b class="gt">${f3(M[D.final_model].summary.auc)}</b> (average over 5 folds of new people, as in the report), train−test gap ${f3(M[D.final_model].perf.gap)}${D.nested_cv?`, nested CV AUC <b>${f3(D.nested_cv.auc)} ± ${f2(D.nested_cv.auc_std)}</b> (C chosen without seeing the test people)`:""}.</p><p class="lead" style="margin:0 0 8px"><b>Per person</b> (median of each person’s windows): AUC <b>${f3(M[D.final_model].perf.user.auc)}</b>, permutation p = ${f3(M[D.final_model].perf.perm_p_user_auc)}.${D.final_min_windows?` <b>People who typed enough</b> (≥ ${D.final_min_windows.min_windows} windows, ${D.final_min_windows.users} people): AUC <b>${f3(D.final_min_windows.person_auc)}</b>, p = ${f3(D.final_min_windows.perm_p)}. That is why the app gives a personal score only after ${D.final_min_windows.min_windows} windows.`:""}</p>`:""}<div class="note ${anysig?"":"bad"}">${anysig?"At least one model is statistically better than chance at the person level. Read its details below.":"<b>No model is statistically better than chance at the person level</b> (smallest permutation p = "+f3(bp)+"). The models fit the training people well but do not generalise to new people, so the Parkinson’s probability shown on the Home page should be read as a demo, not as a result."}</div></div>`;
+ $("#mp").innerHTML=names.map(n=>`<span class="pill" data-m="${n}">${n}</span>`).join("");
+ $$("#mp .pill").forEach(p=>p.onclick=()=>{S.m=p.dataset.m;render()});$$("#lp .pill").forEach(p=>p.onclick=()=>{S.l=p.dataset.l;render()});$("#th").oninput=render;
+ const COL=["#E09F3E","#ff7a59","#6fb3c4","#FFF3B0","#c26d3a"];
+ $("#all").innerHTML="<tr><th>Model</th><th>CV AUC (fold avg)</th><th>Person AUC</th><th>Person acc</th><th>Bal. acc</th><th>F1</th><th>MCC</th><th>Window AUC</th><th>Brier</th><th>Train−test gap</th><th>Perm. p</th></tr>"+names.map(n=>{const P=M[n].perf;return `<tr class="${n===D.final_model?"best":""}"><td>${n}</td><td>${f3(M[n].summary.auc)}</td><td>${f3(P.user.auc)}</td><td>${f3(P.user.accuracy)}</td><td>${f3(P.user.balanced_accuracy)}</td><td>${f3(P.user.f1)}</td><td>${f3(P.user.mcc)}</td><td>${f3(P.window.auc)}</td><td>${f3(P.window.brier)}</td><td>${f3(P.gap)}</td><td>${f3(P.perm_p_user_auc)}</td></tr>`}).join("");
+ let sv=`<line x1="30" y1="270" x2="310" y2="270" stroke="rgba(255,243,176,.3)"/><line x1="30" y1="270" x2="30" y2="10" stroke="rgba(255,243,176,.3)"/><line x1="30" y1="270" x2="310" y2="10" stroke="rgba(255,243,176,.3)" stroke-dasharray="4"/><text x="120" y="292">false positive rate</text><text x="2" y="20">TPR</text>`;
+ names.forEach((n,i)=>{const r=M[n].roc;sv+=`<polyline fill="none" stroke="${COL[i%5]}" stroke-width="2" points="${r.fpr.map((x,j)=>(30+x*280).toFixed(1)+","+(270-r.tpr[j]*260).toFixed(1)).join(" ")}"/>`});
+ $("#roc").innerHTML=sv;$("#leg").innerHTML=names.map((n,i)=>`<span class="chip" style="border-color:${COL[i%5]}">${n} · ${f2(M[n].perf.window.auc)}</span>`).join("");
+ const sel=()=>{const m=M[S.m];$("#pf").innerHTML="<tr><th>Fold</th><th>AUC</th><th>Sens</th><th>Spec</th><th>F1</th><th>Users</th></tr>"+m.per_fold.map(r=>`<tr><td>${r.fold}</td><td>${f3(r.auc)}</td><td>${f3(r.sensitivity)}</td><td>${f3(r.specificity)}</td><td>${f3(r.f1)}</td><td>${r.n_test_users}</td></tr>`).join("");
+  const o=m.importance||{},mx=Math.max(...Object.values(o),1e-9);$("#imp").innerHTML=Object.keys(o).length?Object.entries(o).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<div class="bar"><span>${k}</span><div class="trk"><i style="left:0;width:${v/mx*100}%;background:var(--ac)"></i></div></div>`).join(""):"<p class='lead'>No built-in importance for this model.</p>"};
+ const r0=render;render=function(){r0();sel()};render()}
+initNav().then(()=>api("/api/metrics")).then(init);
+</script></body></html>

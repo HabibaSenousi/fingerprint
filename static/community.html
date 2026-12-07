@@ -1,0 +1,23 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;800&family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet"><link rel="stylesheet" href="/static/style.css"><title>Community · Fingerprint</title></head>
+<body><nav></nav><main>
+<span class="tag">Real users of this app</span><h1>What everyone<br>else <em>typed.</em></h1>
+<p class="lead">Live averages from people who actually took the test on this server. Each person counts once (their tests are averaged first), so one user cannot dominate the numbers.</p>
+<div id="empty" class="card" style="display:none"><h2>No tests yet</h2><p class="lead">Be the first: <a href="/" style="color:var(--ac)">run a typing test</a>.</p></div>
+<div id="all" style="display:none">
+<div class="grid"><div class="card stat"><b id="a1"></b><span>people who completed a test</span></div><div class="card stat"><b id="a2"></b><span>tests in total (registered accounts: <span id="a5"></span>)</span></div><div class="card stat"><b id="a3"></b><span>average ensemble score</span></div><div class="card stat"><b id="a4"></b><span>median score</span></div></div>
+<div class="grid"><div class="card"><h2>Score distribution</h2><div class="hist" id="h"></div><div class="axis"><span>0%</span><span>50%</span><span>100%</span></div><div class="note">Each bar counts people whose average score falls in that 10% range.</div></div>
+<div class="card"><h2>Average score per model</h2><div id="pm"></div></div></div>
+<div class="card"><h2>By self-reported group</h2><div class="grid" id="bc"></div><div class="note">Groups come from the optional answer at registration. Small groups are very noisy, so do not read these as clinical findings.</div></div>
+<div class="card"><h2>Community typing profile vs the training data</h2><div class="wrapx"><table id="ft"></table></div></div>
+</div>
+<script src="/static/common.js"></script><script>
+Promise.all([api("/api/community"),api("/api/metrics")]).then(([c,m])=>{
+ if(!c.users){$("#empty").style.display="";return}
+ $("#all").style.display="";$("#a1").textContent=c.users;$("#a2").textContent=c.tests;$("#a5").textContent=c.registered;$("#a3").textContent=pct(c.mean);$("#a4").textContent=pct(c.median);
+ const mx=Math.max(...c.hist,1);$("#h").innerHTML=c.hist.map(v=>`<div style="height:${v/mx*100}%"><span>${v||""}</span></div>`).join("");
+ $("#pm").innerHTML=bars(c.models);
+ const lab={parkinson:"Parkinson’s diagnosis",control:"No diagnosis",unknown:"Prefer not to say"};
+ $("#bc").innerHTML=Object.entries(c.by_condition).map(([k,v])=>`<div class="card stat"><b>${pct(v.mean)}</b><span>${lab[k]} · ${v.users} ${v.users>1?"people":"person"}</span></div>`).join("");
+ const R=m.feature_means;$("#ft").innerHTML="<tr><th>Feature</th><th>Community</th><th>Control (dataset)</th><th>Parkinson’s (dataset)</th></tr>"+Object.keys(c.features).map(k=>{const f=x=>x.toFixed(k.startsWith("asym")?3:1);return `<tr><td>${k}</td><td><b>${f(c.features[k])}</b></td><td>${f(R.control[k])}</td><td>${f(R.parkinson[k])}</td></tr>`}).join("")});
+initNav();
+</script></body></html>

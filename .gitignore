@@ -1,0 +1,7 @@
+venv/
+__pycache__/
+models/
+*.db
+.secret_key
+.DS_Store
+.pytest_cache/
