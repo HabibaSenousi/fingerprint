@@ -16,7 +16,10 @@
 
 <div class="grid" id="out" style="display:none">
  <div class="card"><div class="gauge" id="g"><div><span><strong id="pc">0%</strong><small id="gl">YOUR SCORE</small></span></div></div><p id="vd" style="text-align:center;font-weight:700;margin:20px 0 4px"></p><p id="meta" class="lead" style="text-align:center;font-size:.8rem;margin:0 auto"></p></div>
- <div class="card"><h2>This test only, per model</h2><div id="pm"></div><div class="note">Each bar is a model’s median probability of “Parkinson’s” across this test’s windows. One short test is not a result: your score on the left combines all your windows (tests and all-day Monitor) with the final model, and appears only after 20 windows (about 4,000 keystrokes), the point where our per-person accuracy improves. See the Performance page for how reliable these models really are.</div></div>
+ <div class="card"><h2>This test only</h2><div id="pm"></div>
+  <details class="others"><summary id="os">Show the other models (for comparison only)</summary><div id="po"></div>
+   <div class="note">We trained six models and kept one. These overfit: they score almost perfectly on the people they trained on and close to chance on new people, so they are not used for your score. <a href="/performance" style="color:var(--ac)">See the comparison</a>.</div></details>
+  <div class="note">The bar is the final model’s median probability of “Parkinson’s” across this test’s windows. One short test is not a result: your score on the left combines all your windows (tests and all-day Monitor) and appears only after 20 windows (about 4,000 keystrokes), the point where our per-person accuracy improves.</div></div>
 </div>
 <div class="card" id="fc" style="display:none"><h2>Your typing profile vs the training data</h2><div class="wrapx"><table id="ft"></table></div></div>
 <div class="card" id="hc" style="display:none"><h2>My previous tests</h2><p class="lead" id="pp" style="margin:0 0 10px"></p><div class="wrapx"><table id="ht"></table></div></div>
@@ -52,7 +55,9 @@ async function finish(){clearInterval(timer);running=false;ta.disabled=true;$("#
 function personText(P){return P.ready?`Based on all ${P.windows} of your windows (median, final model).`:`Not enough data yet: ${P.windows} of ${P.needed} windows (about ${(P.needed*200).toLocaleString()} keystrokes). Take more tests or turn on the all-day Monitor.`}
 function show(r){const P=r.person;$("#out").style.display="";$("#g").style.setProperty("--p",P.ready?Math.round(P.score*100):0);$("#pc").textContent=P.ready?pct(P.score):P.windows+"/"+P.needed;$("#gl").textContent=P.ready?"YOUR SCORE":"WINDOWS SO FAR";$("#vd").textContent=P.ready?verdict(P.score):"Not enough data yet";
  $("#meta").textContent=personText(P);
- $("#pm").innerHTML=`<p class="lead" style="margin:0 0 8px">${r.n_keys} keystrokes · ${r.n_windows} window${r.n_windows>1?"s":""} of 200 · saved to your account</p>`+bars(r.models);
+ const fin=Object.keys(r.models).find(k=>k.startsWith("Final model")),others=Object.fromEntries(Object.entries(r.models).filter(([k])=>k!==fin));
+ $("#pm").innerHTML=`<p class="lead" style="margin:0 0 8px">${r.n_keys} keystrokes · ${r.n_windows} window${r.n_windows>1?"s":""} of 200 · saved to your account</p>`+bars(fin?{[fin]:r.models[fin]}:{"Final model":r.ensemble});
+ $("#po").innerHTML=bars(others,"var(--mut)");$("#os").textContent=`Show the other ${Object.keys(others).length} models (for comparison only)`;$(".others").style.display=Object.keys(others).length?"":"none";
  if(REF){$("#fc").style.display="";$("#ft").innerHTML="<tr><th>Feature</th><th>You</th><th>Control avg</th><th>Parkinson avg</th></tr>"+Object.keys(r.features).map(k=>{const f=x=>x.toFixed(k.startsWith("asym")?3:1);return `<tr><td>${k}</td><td><b>${f(r.features[k])}</b></td><td>${f(REF.control[k])}</td><td>${f(REF.parkinson[k])}</td></tr>`}).join("")}
  fx();$("#out").scrollIntoView({behavior:"smooth"})}
 async function loadHist(){if(!ME)return;const h=await api("/api/history"),t=h.tests;$("#hc").style.display=t.length?"":"none";$("#pp").textContent=personText(h.person);

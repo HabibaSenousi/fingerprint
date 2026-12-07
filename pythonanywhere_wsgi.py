@@ -9,6 +9,10 @@ PROJECT = f"/home/{USERNAME}/fingerprint"
 
 os.environ["PRODUCTION"] = "1"
 os.environ["FINGERPRINT_SECRET"] = "PASTE-A-LONG-RANDOM-TEXT-HERE"   # never put this on GitHub
+# AES-256 key that encrypts health data. Make one with:
+#   python3.12 -c "import secrets; print(secrets.token_urlsafe(32))"
+# Keep a copy somewhere safe: if it is lost, the encrypted data cannot be recovered.
+os.environ["FINGERPRINT_DATA_KEY"] = "PASTE-THE-GENERATED-KEY-HERE"
 os.environ["FINGERPRINT_DB"] = f"{PROJECT}/fingerprint.db"
 
 if PROJECT not in sys.path:

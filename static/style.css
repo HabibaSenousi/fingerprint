@@ -101,3 +101,4 @@ footer a{color:var(--tl);margin-left:16px;text-decoration:none}footer a:hover{co
 .btn.danger{background:linear-gradient(135deg,#9E2A2B,#c2453f);color:#fff3b0;box-shadow:0 0 24px rgba(158,42,43,.5)}
 .prose h2{margin-top:30px}.prose p,.prose li{color:var(--mut);line-height:1.75}.prose b{color:var(--tx)}
 @media (max-width:1400px){nav a:not(.logo){padding:9px 11px;font-size:.8rem}}
+details.others{margin:14px 0 4px}details.others summary{cursor:pointer;color:var(--mut);font-size:.85rem;padding:6px 0}details.others summary:hover{color:var(--ac)}details.others[open] summary{margin-bottom:8px}

@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ["FINGERPRINT_DB"] = os.path.join(tempfile.mkdtemp(), "test.db")   # never touch the real database
 os.environ.pop("PRODUCTION", None)
+os.environ["FINGERPRINT_DATA_KEY"] = "dGVzdC1rZXktZm9yLXRlc3RzLW9ubHktMzItYnl0ZXM="  # 32-byte test key
 
 import pytest  # noqa: E402
 import app as fp  # noqa: E402

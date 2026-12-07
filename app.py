@@ -2,7 +2,8 @@
 Production: gunicorn app:app (see Dockerfile / DEPLOY.md). Settings come from environment variables:
   PRODUCTION=1           secure cookies, HSTS, trust the hosting proxy
   FINGERPRINT_SECRET     session signing key (required in production)
-  FINGERPRINT_DB         path of the SQLite database file"""
+  FINGERPRINT_DB         path of the SQLite database file
+  FINGERPRINT_DATA_KEY   AES-256 key that encrypts health data at rest (required in production; see secure.py)"""
 import hashlib, json, os, re, secrets, sqlite3, time, urllib.parse, urllib.request
 from collections import defaultdict, deque
 from datetime import timedelta
@@ -13,6 +14,7 @@ from flask import Flask, g, jsonify, request, session, send_from_directory
 from werkzeug.security import generate_password_hash, check_password_hash
 from features import FEATURES, events_to_frame, window_features
 from ml import FINAL, MODELS_DIR, load_models, predict_all
+from secure import TamperedError, Vault, load_key
 
 BASE = Path(__file__).resolve().parent
 PRODUCTION = os.environ.get("PRODUCTION") == "1"
@@ -27,6 +29,8 @@ if not secret:
         key_file.write_text(secrets.token_hex(32))
     secret = key_file.read_text()
 app.secret_key = secret
+# separate key for data encryption (key separation: the cookie-signing key never encrypts data)
+VAULT = Vault(load_key(PRODUCTION, BASE / ".data_key"))
 app.config.update(SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SECURE=PRODUCTION,
                   PERMANENT_SESSION_LIFETIME=timedelta(days=14), MAX_CONTENT_LENGTH=4_000_000, RATELIMIT=True)
 if PRODUCTION:  # the hosting platform's proxy terminates HTTPS; trust its client-IP and scheme headers
@@ -105,6 +109,41 @@ def init_db():
             c.execute("ALTER TABLE users ADD COLUMN consent_at REAL")  # when the user accepted the privacy notice
         if "wprobs" not in [r[1] for r in c.execute("PRAGMA table_info(tests)")]:
             c.execute("ALTER TABLE tests ADD COLUMN wprobs TEXT")  # final-model probability of every window
+        encrypt_old_rows(c)
+
+# ---------------- encryption at rest (AES-256-GCM, see secure.py) ----------------
+ENC_COLS = {"users": ("condition",), "tests": ("ensemble", "probs", "feats", "wprobs"),
+            "passive": ("ensemble", "probs", "feats")}
+JSON_COLS = {"probs", "feats", "wprobs"}   # stored as JSON text before encryption existed
+
+def owner_col(table):
+    return "id" if table == "users" else "user_id"
+
+def enc(value, table, col, uid):
+    return VAULT.encrypt(value, table, col, uid)
+
+def dec_row(r, table):
+    """Row -> dict with its encrypted columns decrypted; None if any value fails its integrity check."""
+    d = dict(r)
+    uid = d.get(owner_col(table))
+    try:
+        for c in ENC_COLS[table]:
+            if c in d:
+                d[c] = VAULT.decrypt(d[c], table, c, uid)
+    except TamperedError as e:
+        app.logger.warning("Ignoring a %s row that failed decryption: %s", table, e)
+        return None
+    return d
+
+def encrypt_old_rows(c):
+    """One-time migration: encrypt any values that were written before encryption existed."""
+    for table, cols in ENC_COLS.items():
+        rows = c.execute(f"SELECT id, {owner_col(table)}, {', '.join(cols)} FROM {table}").fetchall()
+        for rid, uid, *vals in rows:
+            upd = {col: enc(json.loads(v) if col in JSON_COLS else v, table, col, uid)
+                   for col, v in zip(cols, vals) if v is not None and not Vault.is_encrypted(v)}
+            if upd:
+                c.execute(f"UPDATE {table} SET {', '.join(k + '=?' for k in upd)} WHERE id=?", (*upd.values(), rid))
 
 # ---------------- models ----------------
 MODELS, METRICS = {}, {}
@@ -126,9 +165,13 @@ MIN_WINDOWS = 20   # ~4,000 keystrokes; person-level AUC rose from 0.55 (all use
 
 def person_score(uid):
     probs = []
-    for r in db().execute("SELECT wprobs FROM tests WHERE user_id=? AND wprobs IS NOT NULL", (uid,)):
-        probs += json.loads(r["wprobs"])
-    probs += [r["ensemble"] for r in db().execute("SELECT ensemble FROM passive WHERE user_id=?", (uid,))]
+    for r in db().execute("SELECT user_id, wprobs FROM tests WHERE user_id=? AND wprobs IS NOT NULL", (uid,)):
+        d = dec_row(r, "tests")
+        probs += (d and d["wprobs"]) or []
+    for r in db().execute("SELECT user_id, ensemble FROM passive WHERE user_id=?", (uid,)):
+        d = dec_row(r, "passive")
+        if d:
+            probs.append(d["ensemble"])
     ready = len(probs) >= MIN_WINDOWS
     return {"windows": len(probs), "needed": MIN_WINDOWS, "ready": ready,
             "score": float(np.median(probs)) if ready else None}
@@ -149,7 +192,8 @@ def login_required(f):
     return w
 
 def me_row():
-    return db().execute("SELECT id,name,email,condition FROM users WHERE id=?", (session.get("uid"),)).fetchone()
+    r = db().execute("SELECT id,name,email,condition FROM users WHERE id=?", (session.get("uid"),)).fetchone()
+    return dec_row(r, "users") if r else None
 
 @app.post("/api/register")
 def register():
@@ -161,8 +205,10 @@ def register():
     if not name or len(email) > 254 or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email) or not 8 <= len(pw) <= 128:
         return jsonify(error="Enter a name, a valid email and a password of 8 to 128 characters."), 400
     try:
-        cur = db().execute("INSERT INTO users(name,email,pw,condition,created,consent_at) VALUES(?,?,?,?,?,?)",
-                           (name[:80], email, generate_password_hash(pw), cond, time.time(), time.time()))
+        cur = db().execute("INSERT INTO users(name,email,pw,condition,created,consent_at) VALUES(?,?,?,NULL,?,?)",
+                           (name[:80], email, generate_password_hash(pw), time.time(), time.time()))
+        # the diagnosis is encrypted with the new user's id as associated data, so it needs the id first
+        db().execute("UPDATE users SET condition=? WHERE id=?", (enc(cond, "users", "condition", cur.lastrowid), cur.lastrowid))
         db().commit()
     except sqlite3.IntegrityError:
         return jsonify(error="This email is already registered."), 409
@@ -198,10 +244,14 @@ def me():
 def account_export():
     uid = session["uid"]
     rows = lambda q: [dict(r) for r in db().execute(q, (uid,)).fetchall()]
+
+    def mine(q, table):  # decrypted for the owner, without internal ids
+        out = [dec_row(r, table) for r in db().execute(q, (uid,)).fetchall()]
+        return [{k: v for k, v in d.items() if k not in ("id", "user_id")} for d in out if d]
     data = {"exported_at": time.time(),
-            "profile": rows("SELECT name,email,condition,created,consent_at FROM users WHERE id=?")[0],
-            "typing_tests": rows("SELECT created,seconds,n_keys,n_windows,ensemble,probs,feats,wprobs FROM tests WHERE user_id=?"),
-            "monitoring_windows": rows("SELECT created,ensemble,probs,feats FROM passive WHERE user_id=?"),
+            "profile": mine("SELECT id,name,email,condition,created,consent_at FROM users WHERE id=?", "users")[0],
+            "typing_tests": mine("SELECT user_id,created,seconds,n_keys,n_windows,ensemble,probs,feats,wprobs FROM tests WHERE user_id=?", "tests"),
+            "monitoring_windows": mine("SELECT user_id,created,ensemble,probs,feats FROM passive WHERE user_id=?", "passive"),
             "agent": rows("SELECT created,last_seen,paused FROM agent_tokens WHERE user_id=?"),
             "stories": rows("SELECT created,title,body,role,anonymous,hidden FROM stories WHERE user_id=?"),
             "personal_score": person_score(uid),
@@ -243,8 +293,10 @@ def run_test():
     ens = float(np.median(wp)) if wp else float(np.median(list(probs.values())))  # this test's score = final model
     avg = {k: round(float(feats[k].mean()), 4) for k in FEATURES}
     secs = float(j.get("seconds") or 0)
+    uid = session["uid"]
     cur = db().execute("INSERT INTO tests(user_id,created,seconds,n_keys,n_windows,ensemble,probs,feats,wprobs) VALUES(?,?,?,?,?,?,?,?,?)",
-                       (session["uid"], time.time(), secs, len(df), len(feats), ens, json.dumps(probs), json.dumps(avg), json.dumps(wp)))
+                       (uid, time.time(), secs, len(df), len(feats), enc(ens, "tests", "ensemble", uid),
+                        enc(probs, "tests", "probs", uid), enc(avg, "tests", "feats", uid), enc(wp, "tests", "wprobs", uid)))
     db().commit()
     return jsonify(id=cur.lastrowid, ensemble=ens, models=probs, features=avg, n_keys=len(df), n_windows=len(feats),
                    person=person_score(session["uid"]))
@@ -252,9 +304,10 @@ def run_test():
 @app.get("/api/history")
 @login_required
 def history():
-    rows = db().execute("SELECT id,created,seconds,n_keys,n_windows,ensemble FROM tests WHERE user_id=? ORDER BY created DESC LIMIT 50",
+    rows = db().execute("SELECT id,user_id,created,seconds,n_keys,n_windows,ensemble FROM tests WHERE user_id=? ORDER BY created DESC LIMIT 50",
                         (session["uid"],)).fetchall()
-    return jsonify(tests=[dict(r) for r in rows], person=person_score(session["uid"]))
+    tests = [{k: v for k, v in d.items() if k != "user_id"} for d in (dec_row(r, "tests") for r in rows) if d]
+    return jsonify(tests=tests, person=person_score(session["uid"]))
 
 @app.get("/api/metrics")
 def metrics():
@@ -322,18 +375,27 @@ def stories_report(sid):
 def community():
     rows = db().execute("""SELECT t.user_id, u.condition, t.ensemble, t.probs, t.feats FROM tests t
                            JOIN users u ON u.id=t.user_id""").fetchall()
-    per_user = {}
-    for r in rows:
-        per_user.setdefault(r["user_id"], []).append(r)
+    per_user, cond = {}, {}
+    for r in rows:  # the server decrypts in memory to compute group averages; nothing per person is returned
+        d = dec_row({k: r[k] for k in ("user_id", "ensemble", "probs", "feats")}, "tests")
+        if not d:
+            continue
+        if r["user_id"] not in cond:
+            try:
+                cond[r["user_id"]] = VAULT.decrypt(r["condition"], "users", "condition", r["user_id"])
+            except TamperedError:
+                cond[r["user_id"]] = "unknown"
+        d["condition"] = cond[r["user_id"]]
+        per_user.setdefault(r["user_id"], []).append(d)
     users = []
     for uid, rs in per_user.items():
         mp = {}
         for r in rs:
-            for k, v in json.loads(r["probs"]).items():
+            for k, v in r["probs"].items():
                 mp.setdefault(k, []).append(v)
         fm = {}
         for r in rs:
-            for k, v in json.loads(r["feats"]).items():
+            for k, v in r["feats"].items():
                 fm.setdefault(k, []).append(v)
         users.append({"cond": rs[0]["condition"], "n": len(rs), "ens": np.mean([r["ensemble"] for r in rs]),
                       "models": {k: np.mean(v) for k, v in mp.items()}, "feats": {k: np.mean(v) for k, v in fm.items()}})
@@ -409,9 +471,11 @@ def agent_ingest():
         P = {n: m.predict_proba(X)[:, 1] for n, m in MODELS.items()}
         for i in range(len(feats)):
             probs = {n: float(P[n][i]) for n in P}
+            u = a["user_id"]
             db().execute("INSERT INTO passive(user_id,created,ensemble,probs,feats) VALUES(?,?,?,?,?)",
-                         (a["user_id"], now, float(probs.get(FINAL, np.mean(list(probs.values())))), json.dumps(probs),
-                          json.dumps({k: round(float(feats[k].iloc[i]), 4) for k in FEATURES})))
+                         (u, now, enc(float(probs.get(FINAL, np.mean(list(probs.values())))), "passive", "ensemble", u),
+                          enc(probs, "passive", "probs", u),
+                          enc({k: round(float(feats[k].iloc[i]), 4) for k in FEATURES}, "passive", "feats", u)))
     db().execute("UPDATE agent_tokens SET last_seen=? WHERE user_id=?", (now, a["user_id"]))
     db().commit()
     return jsonify(ok=True, windows=int(len(feats)))
@@ -424,14 +488,17 @@ def passive_summary():
         since = float(request.args.get("since", now - 86400))
     except ValueError:
         since = now - 86400
-    rows = db().execute("SELECT created,ensemble,probs,feats FROM passive WHERE user_id=? AND created>=? ORDER BY created",
-                        (session["uid"], since)).fetchall()
-    tot = db().execute("SELECT COUNT(*) c, AVG(ensemble) m FROM passive WHERE user_id=?", (session["uid"],)).fetchone()
-    out = {"windows": len(rows), "all_time_windows": tot["c"], "all_time_mean": tot["m"], "person": person_score(session["uid"])}
+    rows = [d for d in (dec_row(r, "passive") for r in db().execute(
+        "SELECT user_id,created,ensemble,probs,feats FROM passive WHERE user_id=? AND created>=? ORDER BY created",
+        (session["uid"], since)).fetchall()) if d]
+    alltime = [d["ensemble"] for d in (dec_row(r, "passive") for r in db().execute(
+        "SELECT user_id,ensemble FROM passive WHERE user_id=?", (session["uid"],)).fetchall()) if d]
+    out = {"windows": len(rows), "all_time_windows": len(alltime),
+           "all_time_mean": float(np.mean(alltime)) if alltime else None, "person": person_score(session["uid"])}
     if rows:
         ens = np.array([r["ensemble"] for r in rows])
-        pj = [json.loads(r["probs"]) for r in rows]
-        fj = [json.loads(r["feats"]) for r in rows]
+        pj = [r["probs"] for r in rows]
+        fj = [r["feats"] for r in rows]
         buckets = {}
         for r in rows:
             buckets.setdefault(int((r["created"] - since) // 3600), []).append(r["ensemble"])

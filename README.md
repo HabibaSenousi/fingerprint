@@ -27,12 +27,17 @@ Any Docker host (Render, etc.): **DEPLOY.md**, Dockerfile and `render.yaml` incl
 pip install -r requirements-dev.txt
 python -m pytest
 ```
-25 automated tests cover feature extraction, registration/consent, login, rate limiting, JSON-only writes,
+33 automated tests cover feature extraction, registration/consent, login, rate limiting, JSON-only writes,
 security headers, scoring and the 20-window rule, data export, account deletion, the monitoring agent
 and the doctor search (including the backup map server and cache).
 
 ## Security & privacy
-- Passwords hashed (Werkzeug), 8-128 characters; sessions in signed, HTTP-only, SameSite cookies (Secure + HSTS in production).
+- **Health data encrypted at rest with AES-256-GCM** (`secure.py`): diagnosis, scores, model probabilities and
+  typing features. Random 96-bit nonce per value; associated data binds each value to its table, column and owner,
+  so tampering or moving a value to another user's row is detected. Key from `FINGERPRINT_DATA_KEY`, separate
+  from the session key and never stored in the database. Old plaintext rows are encrypted automatically on startup.
+  (Encryption at rest: protects a stolen database file or backup; the running server holds the key.)
+- Passwords hashed with salted scrypt (Werkzeug), not plain SHA-256, which is too fast to resist guessing; 8-128 characters; sessions in signed, HTTP-only, SameSite cookies (Secure + HSTS in production).
 - All writes must be JSON, which blocks cross-site form attacks (CSRF); login/register/test/search are rate-limited.
 - Content-Security-Policy, X-Frame-Options, nosniff, Referrer-Policy and Permissions-Policy headers on every response.
 - Consent (18+, privacy notice) required at sign-up and recorded. `/privacy` explains what is stored.

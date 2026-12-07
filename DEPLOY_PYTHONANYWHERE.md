@@ -15,9 +15,12 @@ Dashboard → **New console: Bash**, then run:
 ```bash
 git clone https://github.com/HabibaSenousi/fingerprint.git
 cd fingerprint
-python3.12 -c "import flask, sklearn, pandas, numpy, joblib; print('OK, flask', flask.__version__)"
+python3.12 -c "import flask, sklearn, pandas, numpy, joblib, cryptography; print('OK, flask', flask.__version__)"
 python3.12 train_models.py
+python3.12 -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
+- The last line prints your **data encryption key**. Copy it for step 4, and keep a copy somewhere safe:
+  if it is lost, the encrypted health data cannot be recovered.
 - If the check line errors, or says flask 2.x, run `pip3.12 install --user "flask>=3.0"` (or the missing package) and repeat it.
 - Training takes a few minutes and ends with the results table. "xgboost is not available" is expected.
 
@@ -28,7 +31,8 @@ python3.12 train_models.py
 Still on the Web tab:
 1. Click the **WSGI configuration file** link (`/var/www/habibasenousi_pythonanywhere_com_wsgi.py`).
 2. Delete everything in it and paste the contents of `pythonanywhere_wsgi.py` from this project.
-3. Replace `PASTE-A-LONG-RANDOM-TEXT-HERE` with any long random text (keep the quotes) → **Save**.
+3. Replace `PASTE-A-LONG-RANDOM-TEXT-HERE` with any long random text and `PASTE-THE-GENERATED-KEY-HERE`
+   with the key from step 2 (keep the quotes) → **Save**.
 4. Back on the Web tab, under **Security**, turn **Force HTTPS** on.
 5. Press the big green **Reload** button.
 

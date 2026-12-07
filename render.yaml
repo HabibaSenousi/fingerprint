@@ -10,3 +10,5 @@ services:
         value: "1"
       - key: FINGERPRINT_SECRET
         generateValue: true
+      - key: FINGERPRINT_DATA_KEY     # random base64 256-bit value = the AES-256 key
+        generateValue: true

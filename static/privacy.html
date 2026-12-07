@@ -32,7 +32,7 @@
 </ul>
 
 <h2>Security</h2>
-<p>Passwords are hashed, sessions use secure, HTTP-only cookies, connections to the hosted version use HTTPS, and sign-in attempts are rate-limited. As a student prototype, the hosted demo may be reset, which deletes its data.</p>
+<p><b>Your health data is encrypted in the database</b> with AES-256-GCM: your diagnosis answer, every score and your typing features. The encryption key is kept separately from the database, so a copied database file is unreadable, and any tampering with a stored value is detected. Passwords are hashed with salted scrypt (we cannot read them), sessions use secure, HTTP-only cookies, connections to the hosted version use HTTPS, and sign-in attempts are rate-limited. As a student prototype, the hosted demo may be reset, which deletes its data.</p>
 
 <h2>Important</h2>
 <p>Your score is a research estimate from models whose accuracy is limited (see <a href="/performance" style="color:var(--ac)">Performance</a>). It cannot tell you whether you have Parkinson’s. If you are worried about symptoms, please <a href="/doctors" style="color:var(--ac)">see a doctor</a>. You must be 18 or older to create an account.</p>
