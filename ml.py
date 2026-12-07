@@ -47,7 +47,13 @@ def fname(name):
 def load_models():
     out = {}
     for name in model_defs():
-        out[name] = joblib.load(MODELS_DIR / fname(name))
+        m = joblib.load(MODELS_DIR / fname(name))
+        # serve with a single process: some hosts (e.g. PythonAnywhere web apps) kill workers that start
+        # extra processes/threads, which shows up as "502 Bad Gateway". Scoring a few windows is fast anyway.
+        for step in getattr(m, "steps", [("", m)]):
+            if hasattr(step[1], "n_jobs"):
+                step[1].n_jobs = 1
+        out[name] = m
     return out
 
 

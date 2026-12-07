@@ -12,7 +12,13 @@ PRIVACY BY DESIGN
   * Keystrokes made while Ctrl / Alt / Win are held (shortcuts) are ignored.
   * Pause / resume anytime with  Ctrl+Alt+P  (use it before typing passwords).
 """
-import argparse, json, os, queue, threading, time, urllib.error, urllib.request
+import argparse, json, os, queue, ssl, sys, threading, time, urllib.error, urllib.request
+
+try:  # Python from python.org on macOS ships without root certificates -> use certifi's bundle when available
+    import certifi
+    SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+except ImportError:
+    SSL_CTX = ssl.create_default_context()
 
 CHUNK = 200                 # keystrokes per window (same as the model's training windows)
 IDLE_RESET = 120.0          # seconds of inactivity after which an unfinished window is dropped
@@ -68,7 +74,7 @@ class Sender(threading.Thread):
     def post(self, path, body):
         req = urllib.request.Request(self.url + path, json.dumps(body).encode(),
                                      {"Content-Type": "application/json", "X-Agent-Token": self.token})
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=15, context=SSL_CTX) as r:
             return json.loads(r.read())
 
     def submit(self, chunk):
@@ -95,9 +101,13 @@ class Sender(threading.Thread):
             except urllib.error.HTTPError as e:
                 if e.code == 401:
                     print("!! The server rejected the token. Generate a new one on the Monitor page."); os._exit(1)
-                time.sleep(5)
+                print(f"  server error {e.code}, retrying…"); time.sleep(5)
             except Exception as e:
-                print("  server unreachable, retrying…", type(e).__name__); time.sleep(5)
+                why = getattr(e, "reason", e)
+                print("  server unreachable, retrying…", type(e).__name__, "-", why)
+                if "CERTIFICATE_VERIFY_FAILED" in str(why):
+                    print("  -> fix: pip install certifi   (or run 'Install Certificates.command' in your Python folder)")
+                time.sleep(5)
 
 
 def main():
