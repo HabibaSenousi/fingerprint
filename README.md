@@ -27,7 +27,7 @@ Any Docker host (Render, etc.): **DEPLOY.md**, Dockerfile and `render.yaml` incl
 pip install -r requirements-dev.txt
 python -m pytest
 ```
-20 automated tests cover feature extraction, registration/consent, login, rate limiting, JSON-only writes,
+25 automated tests cover feature extraction, registration/consent, login, rate limiting, JSON-only writes,
 security headers, scoring and the 20-window rule, data export, account deletion, the monitoring agent
 and the doctor search (including the backup map server and cache).
 
@@ -49,6 +49,7 @@ and the doctor search (including the backup map server and cache).
 - `/monitor`    all-day passive monitoring (needs the background agent, see below)
 - `/account`    your personal score progress, download my data, delete my account
 - `/privacy`    privacy notice
+- `/stories`    community stories (share, report, delete; pinned cited story)
 - `/healthz`    health check used by the hosting platform
 - `/doctors`    Find a doctor: warning signs worth checking, then nearby neurology services, hospitals and
                 clinics ranked by specialty and distance (OpenStreetMap data fetched by the server via

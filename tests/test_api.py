@@ -1,5 +1,6 @@
 """Every API route: auth, consent, scoring, personal score, privacy controls, security."""
 import json
+import random
 import app as fp
 from conftest import typing
 
@@ -148,3 +149,62 @@ def test_places_gives_browser_fallback_when_server_is_blocked(client, monkeypatc
     r = client.get("/api/places?lat=30.0&lon=31.0&r=5000")
     j = r.get_json()
     assert r.status_code == 503 and "out:json" in j["query"] and j["mirrors"] == fp.OVERPASS
+
+
+# ---------------- stories ----------------
+STORY = {"title": "My first signs", "body": "My typing got slower and my left finger shook a little.",
+         "role": "parkinson", "agree": True}
+
+
+def register(client, name):
+    client.post("/api/logout", json={})
+    r = client.post("/api/register", json={"name": name, "email": f"{name.replace(' ', '')}{random.random()}@t.io",
+                                           "password": "secret123", "consent": True})
+    assert r.status_code == 200
+
+
+def test_stories_need_login_and_valid_input(client):
+    assert client.get("/api/stories").status_code == 200            # anyone can read
+    assert client.post("/api/stories", json=STORY).status_code == 401
+    register(client, "Amal")
+    assert client.post("/api/stories", json={**STORY, "body": "short"}).status_code == 422
+    assert client.post("/api/stories", json={**STORY, "agree": False}).status_code == 422
+    assert client.post("/api/stories", json=STORY).status_code == 200
+
+
+def test_story_author_name_and_anonymous(client):
+    register(client, "Mona Ali")
+    client.post("/api/stories", json={**STORY, "title": "Named story"})
+    client.post("/api/stories", json={**STORY, "title": "Hidden name", "anonymous": True})
+    s = {x["title"]: x for x in client.get("/api/stories").get_json()["stories"]}
+    assert s["Named story"]["author"] == "Mona" and s["Hidden name"]["author"] == "Anonymous"
+    assert "user_id" not in s["Hidden name"] and "email" not in s["Hidden name"]   # no identity leaks
+
+
+def test_only_owner_can_delete_story(client):
+    register(client, "Owner")
+    sid = client.post("/api/stories", json=STORY).get_json()["id"]
+    register(client, "Other")
+    assert client.post(f"/api/stories/{sid}/delete", json={}).status_code == 403
+    register(client, "Owner2")
+    sid2 = client.post("/api/stories", json=STORY).get_json()["id"]
+    assert client.post(f"/api/stories/{sid2}/delete", json={}).status_code == 200
+
+
+def test_three_reports_hide_a_story(client):
+    register(client, "Writer")
+    sid = client.post("/api/stories", json={**STORY, "title": "Reported one"}).get_json()["id"]
+    for i in range(3):
+        register(client, f"Reader{i}")
+        client.post(f"/api/stories/{sid}/report", json={})
+    titles = [x["title"] for x in client.get("/api/stories").get_json()["stories"]]
+    assert "Reported one" not in titles
+
+
+def test_story_html_is_stored_as_plain_text(client):
+    register(client, "Hacker")
+    client.post("/api/stories", json={**STORY, "title": "<script>alert(1)</script>"})
+    s = client.get("/api/stories").get_json()["stories"][0]
+    assert s["title"] == "<script>alert(1)</script>"   # kept as text; the page shows it with textContent
+    page = client.get("/stories").get_data(as_text=True)
+    assert "textContent" in page and "s.title" in page and "innerHTML=s" not in page

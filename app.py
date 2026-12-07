@@ -35,7 +35,9 @@ if PRODUCTION:  # the hosting platform's proxy terminates HTTPS; trust its clien
 
 # ---------------- security: JSON-only writes, rate limits, headers ----------------
 LIMITS = {"/api/login": (10, 300), "/api/register": (5, 3600), "/api/test": (40, 3600),
-          "/api/places": (30, 600), "/api/account/delete": (5, 3600), "/api/agent/token": (10, 3600)}
+          "/api/places": (30, 600), "/api/account/delete": (5, 3600), "/api/agent/token": (10, 3600),
+          "/api/stories": (5, 3600)}
+POST_ONLY_LIMITS = {"/api/stories"}
 _HITS = defaultdict(deque)
 CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
        "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://nominatim.openstreetmap.org "
@@ -48,6 +50,8 @@ def guard():
     if request.method == "POST" and request.path.startswith("/api/") and not request.is_json:
         return jsonify(error="Requests must be JSON."), 415
     lim = LIMITS.get(request.path)
+    if request.path in POST_ONLY_LIMITS and request.method != "POST":
+        lim = None  # reading stories is not limited, only posting them
     if lim and app.config["RATELIMIT"]:
         n, window = lim
         q, now = _HITS[(request.path, request.remote_addr)], time.time()
@@ -93,7 +97,10 @@ def init_db():
             n_keys INTEGER, n_windows INTEGER, ensemble REAL, probs TEXT, feats TEXT);
         CREATE TABLE IF NOT EXISTS agent_tokens(user_id INTEGER PRIMARY KEY, token_hash TEXT, created REAL, last_seen REAL, paused INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS passive(id INTEGER PRIMARY KEY, user_id INTEGER, created REAL, ensemble REAL, probs TEXT, feats TEXT);
-        CREATE INDEX IF NOT EXISTS ix_passive ON passive(user_id, created);""")
+        CREATE INDEX IF NOT EXISTS ix_passive ON passive(user_id, created);
+        CREATE TABLE IF NOT EXISTS stories(id INTEGER PRIMARY KEY, user_id INTEGER, created REAL, title TEXT, body TEXT,
+            role TEXT, anonymous INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS story_reports(story_id INTEGER, user_id INTEGER, created REAL, PRIMARY KEY(story_id, user_id));""")
         if "consent_at" not in [r[1] for r in c.execute("PRAGMA table_info(users)")]:
             c.execute("ALTER TABLE users ADD COLUMN consent_at REAL")  # when the user accepted the privacy notice
         if "wprobs" not in [r[1] for r in c.execute("PRAGMA table_info(tests)")]:
@@ -196,6 +203,7 @@ def account_export():
             "typing_tests": rows("SELECT created,seconds,n_keys,n_windows,ensemble,probs,feats,wprobs FROM tests WHERE user_id=?"),
             "monitoring_windows": rows("SELECT created,ensemble,probs,feats FROM passive WHERE user_id=?"),
             "agent": rows("SELECT created,last_seen,paused FROM agent_tokens WHERE user_id=?"),
+            "stories": rows("SELECT created,title,body,role,anonymous,hidden FROM stories WHERE user_id=?"),
             "personal_score": person_score(uid),
             "note": "Only key timings and left/right/space were ever stored, never which keys you pressed."}
     r = jsonify(data)
@@ -209,7 +217,9 @@ def account_delete():
     r = db().execute("SELECT pw FROM users WHERE id=?", (uid,)).fetchone()
     if not r or not check_password_hash(r["pw"], ((request.get_json(silent=True) or {}).get("password") or "")[:128]):
         return jsonify(error="Wrong password."), 403
-    for table, col in (("tests", "user_id"), ("passive", "user_id"), ("agent_tokens", "user_id"), ("users", "id")):
+    db().execute("DELETE FROM story_reports WHERE story_id IN (SELECT id FROM stories WHERE user_id=?)", (uid,))
+    for table, col in (("tests", "user_id"), ("passive", "user_id"), ("agent_tokens", "user_id"),
+                       ("stories", "user_id"), ("story_reports", "user_id"), ("users", "id")):
         db().execute(f"DELETE FROM {table} WHERE {col}=?", (uid,))
     db().commit()
     session.clear()
@@ -249,6 +259,63 @@ def history():
 @app.get("/api/metrics")
 def metrics():
     return jsonify(METRICS)
+
+# ---------------- stories (people share their experience with Parkinson's) ----------------
+# Text is stored as plain text and always shown with textContent in the browser (never as HTML),
+# so a story cannot inject scripts. Three reports from different users hide a story automatically.
+STORY_ROLES = {"parkinson": "Lives with Parkinson's", "family": "Family member / carer",
+               "worried": "Worried about symptoms", "other": "Other"}
+REPORTS_TO_HIDE = 3
+
+@app.get("/api/stories")
+def stories_list():
+    uid = session.get("uid")
+    rows = db().execute("""SELECT s.id, s.user_id, s.created, s.title, s.body, s.role, s.anonymous, u.name
+                           FROM stories s JOIN users u ON u.id = s.user_id
+                           WHERE s.hidden = 0 ORDER BY s.created DESC LIMIT 200""").fetchall()
+    out = [{"id": r["id"], "created": r["created"], "title": r["title"], "body": r["body"],
+            "role": STORY_ROLES.get(r["role"], "Other"),
+            "author": "Anonymous" if r["anonymous"] else ((r["name"] or "").split() or ["Member"])[0],
+            "mine": uid == r["user_id"]} for r in rows]
+    return jsonify(stories=out, logged_in=bool(uid))
+
+@app.post("/api/stories")
+@login_required
+def stories_create():
+    j = request.get_json(silent=True) or {}
+    title = " ".join(str(j.get("title") or "").split())
+    body = str(j.get("body") or "").strip().replace("\r\n", "\n")
+    role = j.get("role") if j.get("role") in STORY_ROLES else "other"
+    if not 3 <= len(title) <= 120:
+        return jsonify(error="The title must be 3 to 120 characters."), 422
+    if not 20 <= len(body) <= 3000:
+        return jsonify(error="The story must be 20 to 3000 characters."), 422
+    if j.get("agree") is not True:
+        return jsonify(error="Please confirm the community guidelines."), 422
+    cur = db().execute("INSERT INTO stories(user_id,created,title,body,role,anonymous) VALUES(?,?,?,?,?,?)",
+                       (session["uid"], time.time(), title, body, role, 1 if j.get("anonymous") else 0))
+    db().commit()
+    return jsonify(ok=True, id=cur.lastrowid)
+
+@app.post("/api/stories/<int:sid>/delete")
+@login_required
+def stories_delete(sid):
+    n = db().execute("DELETE FROM stories WHERE id=? AND user_id=?", (sid, session["uid"])).rowcount
+    db().execute("DELETE FROM story_reports WHERE story_id=?", (sid,))
+    db().commit()
+    return (jsonify(ok=True), 200) if n else (jsonify(error="Not your story."), 403)
+
+@app.post("/api/stories/<int:sid>/report")
+@login_required
+def stories_report(sid):
+    if not db().execute("SELECT 1 FROM stories WHERE id=?", (sid,)).fetchone():
+        return jsonify(error="Story not found."), 404
+    db().execute("INSERT OR IGNORE INTO story_reports VALUES(?,?,?)", (sid, session["uid"], time.time()))
+    n = db().execute("SELECT COUNT(*) FROM story_reports WHERE story_id=?", (sid,)).fetchone()[0]
+    if n >= REPORTS_TO_HIDE:
+        db().execute("UPDATE stories SET hidden=1 WHERE id=?", (sid,))
+    db().commit()
+    return jsonify(ok=True)
 
 # ---------------- community (real users of this app) ----------------
 @app.get("/api/community")
@@ -431,7 +498,7 @@ def places():
 PAGES = {"": "index.html", "login": "login.html", "register": "register.html",
          "results": "performance.html", "performance": "performance.html", "about": "about.html",
          "community": "community.html", "monitor": "monitor.html", "doctors": "doctors.html",
-         "privacy": "privacy.html", "account": "account.html"}
+         "privacy": "privacy.html", "account": "account.html", "stories": "stories.html"}
 
 @app.get("/", defaults={"p": ""})
 @app.get("/<p>")
