@@ -15,6 +15,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from features import FEATURES, events_to_frame, person_features, window_features
 from secure import TamperedError, Vault, load_key
 from fusion import MODEL as FUSION, TAP_SECONDS, alternating_presses, combined
+from chatbot import top_intents
 
 BASE = Path(__file__).resolve().parent
 PRODUCTION = os.environ.get("PRODUCTION") == "1"
@@ -40,7 +41,7 @@ if PRODUCTION:  # the hosting platform's proxy terminates HTTPS; trust its clien
 # ---------------- security: JSON-only writes, rate limits, headers ----------------
 LIMITS = {"/api/login": (10, 300), "/api/register": (5, 3600), "/api/test": (40, 3600),
           "/api/places": (30, 600), "/api/account/delete": (5, 3600), "/api/agent/token": (10, 3600),
-          "/api/stories": (5, 3600), "/api/tapping": (10, 3600)}
+          "/api/stories": (5, 3600), "/api/tapping": (10, 3600), "/api/chat": (200, 3600)}
 POST_ONLY_LIMITS = {"/api/stories", "/api/tapping"}
 _HITS = defaultdict(deque)
 CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
@@ -372,6 +373,15 @@ def stories_report(sid):
     db().commit()
     return jsonify(ok=True)
 
+# ---------------- help chat: a small model picks the topic, answers are pre-written (static/chat.html) ----------------
+@app.post("/api/chat")
+def chat_api():
+    data = request.get_json(silent=True)
+    text = str(data.get("text", ""))[:300].strip() if isinstance(data, dict) else ""
+    if not text:
+        return jsonify(error="Type a question."), 400
+    return jsonify(intents=top_intents(text))   # the question is not stored or logged
+
 # ---------------- community (real users of this app) ----------------
 @app.get("/api/community")
 def community():
@@ -592,7 +602,7 @@ PAGES = {"": "index.html", "login": "login.html", "register": "register.html",
          "results": "performance.html", "performance": "performance.html", "about": "about.html",
          "community": "community.html", "monitor": "monitor.html", "doctors": "doctors.html",
          "privacy": "privacy.html", "account": "account.html", "stories": "stories.html",
-         "tapping": "tapping.html"}
+         "tapping": "tapping.html", "chat": "chat.html"}
 
 @app.get("/", defaults={"p": ""})
 @app.get("/<p>")

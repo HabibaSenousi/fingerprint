@@ -55,6 +55,9 @@ and the doctor search (including the backup map server and cache).
 - `/privacy`    privacy notice
 - `/stories`    community stories (share, report, delete; pinned cited story)
 - `/tapping`    step 2 of the screening result: the 2-minute finger-tapping test
+- `/chat`       Ask: help chat about Parkinson's. A small model (`chatbot.py`: TF-IDF character n-grams + Naive Bayes,
+                trained on the hand-written `chat_intents.csv`) suggests the 2 closest topics; answers are pre-written
+                and cited (NINDS, Mayo Clinic); urgent messages (falls, self-harm) get emergency advice first; nothing is stored
 - `/healthz`    health check used by the hosting platform
 - `/doctors`    Find a doctor: warning signs worth checking, then nearby neurology services, hospitals and
                 clinics ranked by specialty and distance (OpenStreetMap data fetched by the server via
