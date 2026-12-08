@@ -4,7 +4,7 @@
 <div id="gate" class="card" style="display:none"><h2>Login required</h2><p class="lead"><a href="/login" style="color:var(--ac)">Login</a> or <a href="/register" style="color:var(--ac)">register</a> to manage your account.</p></div>
 <div id="app" style="display:none">
 <div class="grid">
- <div class="card stat"><b id="pw">–</b><span id="pt">windows collected for your personal score</span></div>
+ <div class="card stat"><b id="pw">–</b><span id="pt">your screening result</span></div>
  <div class="card stat"><b id="nt">0</b><span>typing tests taken</span></div>
  <div class="card"><h2>Profile</h2><p class="lead" style="margin:0" id="pr"></p></div>
 </div>
@@ -19,8 +19,9 @@
 <script src="/static/common.js"></script><script>
 initNav().then(async u=>{if(!u){$("#gate").style.display="";return}$("#app").style.display="";
  $("#pr").innerHTML=`<b>${esc(u.name)}</b><br>${esc(u.email)}`;
- const h=await api("/api/history"),P=h.person;$("#nt").textContent=h.tests.length;
- $("#pw").textContent=P.ready?pct(P.score):P.windows+"/"+P.needed;$("#pt").textContent=P.ready?`your personal score, from ${P.windows} windows`:"windows collected for your personal score";fx()});
+ const h=await api("/api/history"),c=h.screening;$("#nt").textContent=h.tests.length;
+ $("#pw").textContent=c.ready?SCREEN[c.result.verdict][0]:c.steps.typing?"1 of 2":c.typing.windows+"/"+c.typing.needed;
+ $("#pt").innerHTML=(c.ready?"your screening result (typing + tapping)":"steps done for your screening result")+stepsHTML(c);fx()});
 $("#df").onsubmit=async e=>{e.preventDefault();if(!confirm("Delete your account and ALL your data permanently?"))return;
  try{await api("/api/account/delete",{password:$("#dp").value});location.href="/?deleted=1"}catch(x){$("#dm").textContent=x.message}};
 </script></body></html>

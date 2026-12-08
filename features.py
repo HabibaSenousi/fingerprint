@@ -50,3 +50,21 @@ def window_features(df):
         rows.append(f)
     out = pd.DataFrame(rows, columns=FEATURES).replace([np.inf, -np.inf], np.nan)
     return out.dropna().reset_index(drop=True)
+
+
+def person_features(windows):
+    """Pool a person's windows into one set of the 14 features, as if measured over all their keystrokes at once.
+
+    windows: rows of the 14 features (in FEATURES order), one row per 200-keystroke window.
+    Averages are averaged; spreads (hold_std*) combine the spread inside each window with how much the window
+    averages move between windows; asymmetries are recomputed from the pooled values.
+    """
+    W = np.asarray(windows, dtype=float)
+    i = {k: n for n, k in enumerate(FEATURES)}
+    out = dict(zip(FEATURES, W.mean(axis=0)))
+    for sd, mu in (("hold_std", "hold_mean"), ("hold_std_L", "hold_mean_L"), ("hold_std_R", "hold_mean_R")):
+        out[sd] = np.sqrt((W[:, i[sd]] ** 2).mean() + W[:, i[mu]].var())
+    out["asym_mean"] = abs(np.log(out["hold_mean_L"] / out["hold_mean_R"]))
+    out["asym_std"] = abs(np.log(out["hold_std_L"] / out["hold_std_R"]))
+    out["jitter"] = np.sqrt((W[:, i["jitter"]] ** 2).mean())
+    return {k: float(out[k]) for k in FEATURES}

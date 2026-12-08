@@ -6,3 +6,4 @@ models/
 .data_key
 .DS_Store
 .pytest_cache/
+.pa_token

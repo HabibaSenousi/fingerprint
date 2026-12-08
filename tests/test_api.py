@@ -1,4 +1,4 @@
-"""Every API route: auth, consent, scoring, personal score, privacy controls, security."""
+"""Every API route: auth, consent, the typing step, privacy controls, security."""
 import json
 import random
 import app as fp
@@ -14,7 +14,7 @@ def test_pages_load(client):
 
 def test_health(client):
     j = client.get("/healthz").get_json()
-    assert j["ok"] and j["final_model"] and j["models"] >= 6
+    assert j["ok"] and j["screening_model"] == 2
 
 
 # ---------- security ----------
@@ -59,21 +59,30 @@ def test_protected_routes_need_login(client):
         assert client.get(path).status_code == 401, path
 
 
-# ---------- typing test and personal score ----------
+# ---------- typing test (step 1 of the screening) ----------
 def test_too_little_typing_is_rejected(client, user):
     assert client.post("/api/test", json={"events": typing(150), "seconds": 30}).status_code == 422
 
 
-def test_scores_and_minimum_typing_rule(client, user):
+def test_typing_step_counts_windows_and_gives_no_typing_only_score(client, user):
     r = client.post("/api/test", json={"events": typing(650, 1), "seconds": 180}).get_json()
-    assert r["n_windows"] == 3 and 0 <= r["ensemble"] <= 1
-    assert fp.FINAL in r["models"] and set(r["models"]) == set(fp.MODELS)
-    assert r["person"] == {"windows": 3, "needed": 20, "ready": False, "score": None}       # not enough data yet
+    assert r["n_windows"] == 3 and set(r["features"]) == set(fp.FEATURES)
+    assert "ensemble" not in r and "models" not in r                                         # no typing-only model
+    assert r["person"] == {"windows": 3, "needed": 20, "ready": False}                       # not enough data yet
     r = client.post("/api/test", json={"events": typing(4000, 2), "seconds": 900}).get_json()
     p = r["person"]
-    assert p["ready"] and p["windows"] == 23 and 0 <= p["score"] <= 1                      # median of all 23 windows
+    assert p == {"windows": 23, "needed": 20, "ready": True} and not r["screening"]["ready"]  # tapping still missing
     h = client.get("/api/history").get_json()
-    assert len(h["tests"]) == 2 and h["person"] == p
+    assert len(h["tests"]) == 2 and h["person"] == p and "ensemble" not in h["tests"][0]
+
+
+def test_metrics_and_community_are_about_the_screening_model(client, user):
+    m = client.get("/api/metrics").get_json()
+    assert m["dataset"]["users"] == 76 and m["perf"]["user"]["auc"] > 0.85 and "models" not in m
+    assert set(m["inputs"]) == {"typing", "tapping", "both"} and m["inputs"]["both"]["auc"] == m["screening_model"]["cv"]["auc"]
+    client.post("/api/test", json={"events": typing(650, 6), "seconds": 180})
+    c = client.get("/api/community").get_json()
+    assert c["users"] >= 1 and set(c["features"]) == set(fp.FEATURES) and "mean" not in c
 
 
 # ---------- privacy controls ----------

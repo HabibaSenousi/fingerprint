@@ -10,9 +10,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
-# Train and evaluate all models once at build time, so the server starts instantly
-# /data must be writable by any user (Hugging Face Spaces runs the app as user 1000)
-RUN python train_models.py && mkdir -p /data && chmod 777 /data
+# The trained model ships in fusion_model.json. /data must be writable by any user
+RUN mkdir -p /data && chmod 777 /data
 
 EXPOSE 10000
 # One process (SQLite + in-memory caches), several threads; Render sets $PORT

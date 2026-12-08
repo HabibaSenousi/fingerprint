@@ -71,13 +71,12 @@ def test_database_file_holds_no_readable_health_data(client):
     uid = new_user(client, "parkinson")
     r = client.post("/api/test", json={"events": typing(650, 7), "seconds": 180}).get_json()
     (cond,) = raw("SELECT condition FROM users WHERE id=?", uid)[0]
-    ens, probs, feats, wprobs = raw("SELECT ensemble, probs, feats, wprobs FROM tests WHERE user_id=?", uid)[0]
-    assert all(str(x).startswith(PREFIX) for x in (cond, ens, probs, feats, wprobs))
-    dump = " ".join(map(str, (cond, ens, probs, feats, wprobs)))
-    assert "parkinson" not in dump and "hold_mean" not in dump and str(round(r["ensemble"], 4)) not in dump
+    feats, wfeats = raw("SELECT feats, wfeats FROM tests WHERE user_id=?", uid)[0]
+    assert all(str(x).startswith(PREFIX) for x in (cond, feats, wfeats))
+    dump = " ".join(map(str, (cond, feats, wfeats)))
+    assert "parkinson" not in dump and "hold_mean" not in dump and str(r["features"]["hold_mean"]) not in dump
     # ...but the owner still sees everything normally
     assert client.get("/api/me").get_json()["user"]["condition"] == "parkinson"
-    assert client.get("/api/history").get_json()["tests"][0]["ensemble"] == pytest.approx(r["ensemble"])
     export = client.get("/api/account/export").get_json()
     assert export["profile"]["condition"] == "parkinson" and "hold_mean" in export["typing_tests"][0]["feats"]
 
@@ -86,13 +85,14 @@ def test_a_tampered_row_is_ignored_not_trusted(client):
     uid = new_user(client)
     client.post("/api/test", json={"events": typing(650, 8), "seconds": 180})
     client.post("/api/test", json={"events": typing(650, 9), "seconds": 180})
-    tid, ens = raw("SELECT id, ensemble FROM tests WHERE user_id=? ORDER BY id LIMIT 1", uid)[0]
-    blob = bytearray(base64.b64decode(ens[len(PREFIX):]))
+    tid, wf = raw("SELECT id, wfeats FROM tests WHERE user_id=? ORDER BY id LIMIT 1", uid)[0]
+    blob = bytearray(base64.b64decode(wf[len(PREFIX):]))
     blob[-1] ^= 1
     with sqlite3.connect(fp.DB_PATH) as c:
-        c.execute("UPDATE tests SET ensemble=? WHERE id=?", (PREFIX + base64.b64encode(bytes(blob)).decode(), tid))
-    tests = client.get("/api/history").get_json()["tests"]
-    assert len(tests) == 1 and tests[0]["id"] != tid
+        c.execute("UPDATE tests SET wfeats=? WHERE id=?", (PREFIX + base64.b64encode(bytes(blob)).decode(), tid))
+    assert client.get("/api/combined").get_json()["typing"]["windows"] == 3   # only the untouched test's 3 windows count
+    export = client.get("/api/account/export").get_json()["typing_tests"]
+    assert len(export) == 1                                                 # the tampered row is left out
 
 
 def test_old_plaintext_rows_are_encrypted_on_startup(client):
@@ -106,4 +106,4 @@ def test_old_plaintext_rows_are_encrypted_on_startup(client):
     ens, wprobs = raw("SELECT ensemble, wprobs FROM tests WHERE user_id=?", uid)[0]
     assert cond.startswith(PREFIX) and ens.startswith(PREFIX) and wprobs.startswith(PREFIX)
     assert client.get("/api/me").get_json()["user"]["condition"] == "control"
-    assert client.get("/api/history").get_json()["tests"][0]["ensemble"] == 0.42
+    assert client.get("/api/account/export").get_json()["typing_tests"][0]["ensemble"] == 0.42

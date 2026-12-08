@@ -1,5 +1,4 @@
-"""Shared test setup. Run from the project folder:  python -m pytest -q
-The models must exist (start the app once, or run `python train_models.py`)."""
+"""Shared test setup. Run from the project folder:  python -m pytest -q"""
 import os, random, sys, tempfile
 from pathlib import Path
 

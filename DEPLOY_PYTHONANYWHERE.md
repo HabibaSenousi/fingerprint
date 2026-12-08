@@ -1,28 +1,25 @@
 # Put Fingerprint online for free with PythonAnywhere (no card)
 
 You get a permanent link: `https://<username>.pythonanywhere.com`.
-Free-plan limits: XGBoost is skipped (too big for the 512 MB disk; the other 5 models,
-including the final model, run normally), and once every 3 months you press a "Run until 3 months
-from today" button on the Web tab so it stays on. Accounts and results are kept between restarts.
+Free-plan limit: once every 3 months you press a "Run until 3 months from today" button on the Web tab
+so it stays on. Accounts and results are kept between restarts.
 
 ## 1. Sign up
 pythonanywhere.com → Pricing & signup → **Create a Beginner account** (free).
 In these steps the username is `habibasenousi`; if yours differs, use yours.
 
-## 2. Get the code and train the models (one time)
+## 2. Get the code (one time)
 Dashboard → **New console: Bash**, then run:
 
 ```bash
 git clone https://github.com/HabibaSenousi/fingerprint.git
 cd fingerprint
 python3.12 -c "import flask, sklearn, pandas, numpy, joblib, cryptography; print('OK, flask', flask.__version__)"
-python3.12 train_models.py
 python3.12 -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 - The last line prints your **data encryption key**. Copy it for step 4, and keep a copy somewhere safe:
   if it is lost, the encrypted health data cannot be recovered.
 - If the check line errors, or says flask 2.x, run `pip3.12 install --user "flask>=3.0"` (or the missing package) and repeat it.
-- Training takes a few minutes and ends with the results table. "xgboost is not available" is expected.
 
 ## 3. Create the web app
 **Web** tab → **Add a new web app** → Next → **Manual configuration** (not "Flask") → **Python 3.12** → Next.
@@ -39,11 +36,20 @@ Still on the Web tab:
 Open `https://habibasenousi.pythonanywhere.com`, and `/healthz` should show `"ok": true`.
 
 ## Updating after a change
-Push to GitHub from your Mac, then in a PythonAnywhere Bash console:
+One command on your Mac, from the project folder:
+```bash
+python3 deploy.py "what changed"
+```
+It runs the tests, commits, pushes to GitHub, makes the PythonAnywhere copy match GitHub, reloads the web app and
+checks `/healthz`. The first time it asks for your API token (Account page -> **API token** tab -> **Create**) and
+keeps it in `.pa_token` (never committed). It uses an open Bash console on PythonAnywhere; if none is running it
+uploads the changed files instead.
+
+By hand instead: push to GitHub from your Mac, then in a PythonAnywhere Bash console:
 ```bash
 cd ~/fingerprint && git pull
 ```
-then **Reload** on the Web tab. (Re-run `python3.12 train_models.py` only if model code changed.)
+then **Reload** on the Web tab. The model ships in `fusion_model.json`, so nothing needs training.
 
 ## If something breaks
 Web tab → **Error log** (bottom of the page). Copy the last lines.

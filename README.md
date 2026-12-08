@@ -1,8 +1,8 @@
 # Fingerprint: keystroke-based Parkinson screening (Intro to AI project)
 
-Flask backend + SQLite + plain HTML/CSS/JS frontend. The server uses the project's real code:
-`features.py` (week9 feature definitions), `evaluate.py` (shared GroupKFold evaluation) and
-the week10/11 models (LR, SVM, k-NN, Random Forest, XGBoost) trained on `features.csv`.
+Flask backend + SQLite + plain HTML/CSS/JS frontend. One model gives every result: a logistic regression
+on the 14 typing features (`features.py`, week9 definitions) plus a 2-minute finger-tapping test
+(`fusion.py`, `fusion_model.json`, built by `train_fusion.py`). Nested-CV AUC 0.97 on 76 clinic patients.
 
 ## Run locally (Windows / Mac / Linux)
 ```
@@ -11,15 +11,13 @@ source venv/bin/activate            # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 python app.py                       # Mac: PORT=5001 python app.py  (AirPlay uses port 5000)
 ```
-Mac only, once: `brew install libomp` (XGBoost needs it).
-Open http://127.0.0.1:5000 (or :5001).
-
-The FIRST start trains and evaluates all models (2-6 minutes, printed in the terminal: CV AUC, nested CV,
-person-level results, bootstrap and permutation tests) and saves them to `models/`. Next starts are instant.
-To retrain: delete the `models/` folder.
+Open http://127.0.0.1:5000 (or :5001). The trained model ships in `fusion_model.json`, so the server
+starts instantly; `python train_fusion.py <neuroQWERTY data folder>` rebuilds it (about 5 minutes).
 
 ## Put it online
 Free, no card: **DEPLOY_PYTHONANYWHERE.md** (live at `https://<username>.pythonanywhere.com`).
+After that, one command tests, commits, pushes to GitHub and updates the live site:
+`python3 deploy.py "what changed"` (asks once for your PythonAnywhere API token; see `deploy.py`).
 Any Docker host (Render, etc.): **DEPLOY.md**, Dockerfile and `render.yaml` included, production server = gunicorn.
 
 ## Tests
@@ -27,8 +25,8 @@ Any Docker host (Render, etc.): **DEPLOY.md**, Dockerfile and `render.yaml` incl
 pip install -r requirements-dev.txt
 python -m pytest
 ```
-33 automated tests cover feature extraction, registration/consent, login, rate limiting, JSON-only writes,
-security headers, scoring and the 20-window rule, data export, account deletion, the monitoring agent
+44 automated tests cover feature extraction, registration/consent, login, rate limiting, JSON-only writes,
+security headers, scoring, the two-step screening result (20 windows + tapping), data export, account deletion, the monitoring agent
 and the doctor search (including the backup map server and cache).
 
 ## Security & privacy
@@ -47,14 +45,16 @@ and the doctor search (including the backup map server and cache).
 ## Pages
 - `/`           Home + typing test (login required to run it)
 - `/login`, `/register`   separate pages
-- `/performance` Performance Lab: 14 metrics explained (chance vs perfect), confusion matrix, bias/variance,
-                 person-level results, bootstrap CI, permutation test, thresholds, calibration, all models
+- `/performance` Performance Lab for the typing + tapping model: 14 metrics explained (chance vs perfect),
+                 confusion matrix, bias/variance + learning curve, bootstrap CI, permutation test, thresholds,
+                 calibration, typing vs tapping vs both, per-fold results, model weights
 - `/about`      Why Fingerprint: the problem, real stories, comparison with other approaches, sources
-- `/community`  live averages from the people who really used this app
+- `/community`  group totals from the people who really used this app (results, typing profile)
 - `/monitor`    all-day passive monitoring (needs the background agent, see below)
-- `/account`    your personal score progress, download my data, delete my account
+- `/account`    your screening result and steps, download my data, delete my account
 - `/privacy`    privacy notice
 - `/stories`    community stories (share, report, delete; pinned cited story)
+- `/tapping`    step 2 of the screening result: the 2-minute finger-tapping test
 - `/healthz`    health check used by the hosting platform
 - `/doctors`    Find a doctor: warning signs worth checking, then nearby neurology services, hospitals and
                 clinics ranked by specialty and distance (OpenStreetMap data fetched by the server via
@@ -62,8 +62,43 @@ and the doctor search (including the backup map server and cache).
 
 ## Files
 - `app.py` API + pages + SQLite (`fingerprint.db` is created automatically)
-- `features.py`, `ml.py`, `train_models.py`, `evaluate.py`, `features.csv`
+- `features.py` (14 window features), `fusion.py` (the model), `train_fusion.py` + `fusion_model.json` (training + report)
+- Development history, not used by the app: `train_models.py`, `ml.py`, `evaluate.py`, `features.csv`
+  (the course's typing-only models on Tappy home typing, AUC ≈ 0.67; replaced by typing + tapping)
 - `static/` frontend
+
+## The screening result: typing + finger tapping (both steps required)
+The app gives one result, and only when **both steps** are done:
+1. **Typing**: at least 20 windows of 200 keystrokes (typing tests and/or the all-day Monitor).
+2. **Tapping** (`/tapping`): press Q and P alternately with one index finger, 60 s per hand; score = mean presses of both hands.
+
+`fusion.py` turns them into `low`, `unsure` or `high` with a logistic regression on 15 numbers: the 14
+typing features pooled over all the person's windows (`features.person_features`: as if measured on all their
+keystrokes at once), plus the tapping score (inputs are clipped
+to the range seen in training). The middle "not sure" zone is where the model is unreliable, so it gives no
+verdict there.
+
+Fitted on the 76 neuroQWERTY clinic patients (37 Parkinson's) who have both typing data and a tapping score;
+`python train_fusion.py <neuroQWERTY data folder>` rebuilds `fusion_model.json` (model + the Performance page's report)
+and prints every number below.
+Nested cross-validation (outer 5-fold x 10 repeats; C and the "not sure" zone chosen on the training people only):
+
+| Inputs | AUC |
+|---|---|
+| 14 typing features alone | 0.768 |
+| tapping alone | 0.811 |
+| 14 typing features (median of windows) + tapping, previous version | 0.922 |
+| **14 typing features (pooled over all windows) + tapping (the app's result)** | **0.969 ± 0.017** |
+
+With the "not sure" zone it answers for 71% of people; for those, false positives 3%, false negatives 4%,
+accuracy 96% (answering everyone: accuracy 88%, sensitivity 87%, specificity 89%).
+Train AUC 0.999 vs test 0.969 (gap 0.03); the learning curve is still rising (0.85 with 30% of the training
+people, 0.98 with all), so more people should help. Permutation test: 100 label-shuffled re-runs of the whole
+pipeline average AUC 0.50 (p = 0.01). Bootstrap 95% CI of the AUC: 0.93 to 0.995.
+Pooling replaced the median after comparing about 10 summaries of each person's typing (mean, median + spread,
+100-key windows, all keystrokes at once...); all the "use more of each person's data" options scored 0.95-0.97. Not yet validated on app users: our Q/P keys are closer
+together than the clinic's buttons (~25 cm) and home typing differs from clinic typing, so the thresholds may
+shift. Per-window features and tapping counts are stored AES-encrypted.
 
 ## All-day monitoring (background agent)
 A web page can only see keys typed inside itself, so system-wide monitoring uses a small local program:
@@ -71,8 +106,8 @@ A web page can only see keys typed inside itself, so system-wide monitoring uses
 2. Click **Generate agent token** (shown once) and copy the command it prints.
 3. In a second terminal (same venv): `pip install -r agent/requirements.txt`, then paste the command, e.g.
    `python agent/typing_agent.py --server http://127.0.0.1:5000 --token <TOKEN>`
-4. Type normally all day. Every 200 keystrokes become one window, scored by the same trained models.
-   The Monitor page refreshes every 15 s (today's average, per-hour timeline, per-model scores).
+4. Type normally all day. Every 200 keystrokes become one window and count toward step 1 (20 windows).
+   The Monitor page refreshes every 15 s (windows per hour, your two-step progress and result).
 
 Privacy: the agent sends only press/release times + left/right/space (never which key), ignores shortcuts,
 writes nothing to disk, pauses with Ctrl+Alt+P, never hides or auto-starts. Data can be deleted from the page.
@@ -81,9 +116,5 @@ Linux: works on X11 (Wayland blocks global key listeners).
 
 ## Notes
 - Browsers only expose keys typed inside the page's text box (not the whole keyboard).
-- Research prototype, not a medical device. Final model (Logistic Regression, C=0.0001, cap of 200 windows per person):
-  cross-validated AUC 0.667 on windows of unseen people (nested CV 0.663 ± 0.08), train-test gap 0.007;
-  per person (median of a person's windows) AUC 0.556, permutation p = 0.18; for the 63 people with >= 20 windows
-  AUC 0.614, p = 0.06: promising but not yet significant. The app therefore shows a personal score only after
-  20 windows (~4,000 keystrokes), combining typing tests and all-day monitoring.
-  Other models (LR C=1, SVM, k-NN, RF, XGBoost) score 0.50-0.57 and are shown for comparison.
+- Research prototype, not a medical device. The model was trained and tested on clinic patients (neuroQWERTY);
+  it has not yet been validated on this app's users, whose keyboards and home typing differ.

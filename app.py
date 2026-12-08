@@ -12,9 +12,9 @@ from pathlib import Path
 import numpy as np
 from flask import Flask, g, jsonify, request, session, send_from_directory
 from werkzeug.security import generate_password_hash, check_password_hash
-from features import FEATURES, events_to_frame, window_features
-from ml import FINAL, MODELS_DIR, load_models, predict_all
+from features import FEATURES, events_to_frame, person_features, window_features
 from secure import TamperedError, Vault, load_key
+from fusion import MODEL as FUSION, TAP_SECONDS, alternating_presses, combined
 
 BASE = Path(__file__).resolve().parent
 PRODUCTION = os.environ.get("PRODUCTION") == "1"
@@ -40,8 +40,8 @@ if PRODUCTION:  # the hosting platform's proxy terminates HTTPS; trust its clien
 # ---------------- security: JSON-only writes, rate limits, headers ----------------
 LIMITS = {"/api/login": (10, 300), "/api/register": (5, 3600), "/api/test": (40, 3600),
           "/api/places": (30, 600), "/api/account/delete": (5, 3600), "/api/agent/token": (10, 3600),
-          "/api/stories": (5, 3600)}
-POST_ONLY_LIMITS = {"/api/stories"}
+          "/api/stories": (5, 3600), "/api/tapping": (10, 3600)}
+POST_ONLY_LIMITS = {"/api/stories", "/api/tapping"}
 _HITS = defaultdict(deque)
 CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
        "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://nominatim.openstreetmap.org "
@@ -104,17 +104,22 @@ def init_db():
         CREATE INDEX IF NOT EXISTS ix_passive ON passive(user_id, created);
         CREATE TABLE IF NOT EXISTS stories(id INTEGER PRIMARY KEY, user_id INTEGER, created REAL, title TEXT, body TEXT,
             role TEXT, anonymous INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS story_reports(story_id INTEGER, user_id INTEGER, created REAL, PRIMARY KEY(story_id, user_id));""")
+        CREATE TABLE IF NOT EXISTS story_reports(story_id INTEGER, user_id INTEGER, created REAL, PRIMARY KEY(story_id, user_id));
+        CREATE TABLE IF NOT EXISTS tapping(id INTEGER PRIMARY KEY, user_id INTEGER, created REAL, right_presses TEXT,
+            left_presses TEXT, score TEXT);""")
         if "consent_at" not in [r[1] for r in c.execute("PRAGMA table_info(users)")]:
             c.execute("ALTER TABLE users ADD COLUMN consent_at REAL")  # when the user accepted the privacy notice
         if "wprobs" not in [r[1] for r in c.execute("PRAGMA table_info(tests)")]:
-            c.execute("ALTER TABLE tests ADD COLUMN wprobs TEXT")  # final-model probability of every window
+            c.execute("ALTER TABLE tests ADD COLUMN wprobs TEXT")  # legacy: old typing-only model scores (no longer written)
+        if "wfeats" not in [r[1] for r in c.execute("PRAGMA table_info(tests)")]:
+            c.execute("ALTER TABLE tests ADD COLUMN wfeats TEXT")  # the 14 features of every window (screening model)
         encrypt_old_rows(c)
 
 # ---------------- encryption at rest (AES-256-GCM, see secure.py) ----------------
-ENC_COLS = {"users": ("condition",), "tests": ("ensemble", "probs", "feats", "wprobs"),
-            "passive": ("ensemble", "probs", "feats")}
-JSON_COLS = {"probs", "feats", "wprobs"}   # stored as JSON text before encryption existed
+ENC_COLS = {"users": ("condition",), "tests": ("ensemble", "probs", "feats", "wprobs", "wfeats"),
+            "passive": ("ensemble", "probs", "feats"), "tapping": ("right_presses", "left_presses", "score")}
+JSON_COLS = {"probs", "feats", "wprobs", "wfeats"}   # stored as JSON text before encryption existed
+# ensemble / probs / wprobs hold scores of the old typing-only model: kept for existing rows (export), never written now
 
 def owner_col(table):
     return "id" if table == "users" else "user_id"
@@ -145,36 +150,32 @@ def encrypt_old_rows(c):
             if upd:
                 c.execute(f"UPDATE {table} SET {', '.join(k + '=?' for k in upd)} WHERE id=?", (*upd.values(), rid))
 
-# ---------------- models ----------------
-MODELS, METRICS = {}, {}
+# ---------------- typing step: the 14 features of every window a person typed ----------------
+MIN_WINDOWS = 20   # ~4,000 keystrokes; the screening model pools the features of all these windows
 
-def ensure_models():
-    global MODELS, METRICS
-    try:
-        MODELS = load_models()
-        METRICS = json.loads((MODELS_DIR / "metrics.json").read_text())
-    except Exception as e:
-        print("Models missing/incompatible (%s) -> training now (1-3 min, one time)..." % type(e).__name__)
-        import train_models
-        train_models.main()
-        MODELS = load_models()
-        METRICS = json.loads((MODELS_DIR / "metrics.json").read_text())
-
-# ---------------- personal score: median over all of a person's windows, only once there are enough ----------------
-MIN_WINDOWS = 20   # ~4,000 keystrokes; person-level AUC rose from 0.55 (all users) to ~0.60 (users with >= 20 windows)
-
-def person_score(uid):
-    probs = []
-    for r in db().execute("SELECT user_id, wprobs FROM tests WHERE user_id=? AND wprobs IS NOT NULL", (uid,)):
+def person_windows(uid):
+    """The 14 features of every typing window of this person (typing tests + all-day Monitor)."""
+    feats = []
+    for r in db().execute("SELECT user_id, n_windows, feats, wfeats FROM tests WHERE user_id=?", (uid,)):
         d = dec_row(r, "tests")
-        probs += (d and d["wprobs"]) or []
-    for r in db().execute("SELECT user_id, ensemble FROM passive WHERE user_id=?", (uid,)):
+        if not d:
+            continue
+        if d["wfeats"]:
+            feats += d["wfeats"]
+        else:  # saved before per-window features were kept: use the test's average for each of its windows
+            f = d["feats"] if isinstance(d["feats"], dict) else {}
+            if all(k in f for k in FEATURES):
+                feats += [[f[k] for k in FEATURES]] * int(d["n_windows"] or 0)
+    for r in db().execute("SELECT user_id, feats FROM passive WHERE user_id=?", (uid,)):
         d = dec_row(r, "passive")
-        if d:
-            probs.append(d["ensemble"])
-    ready = len(probs) >= MIN_WINDOWS
-    return {"windows": len(probs), "needed": MIN_WINDOWS, "ready": ready,
-            "score": float(np.median(probs)) if ready else None}
+        if d and isinstance(d["feats"], dict) and all(k in d["feats"] for k in FEATURES):
+            feats.append([d["feats"][k] for k in FEATURES])
+    return feats
+
+def person_score(uid, feats=None):
+    """Progress of step 1 (typing)."""
+    n = len(person_windows(uid) if feats is None else feats)
+    return {"windows": n, "needed": MIN_WINDOWS, "ready": n >= MIN_WINDOWS}
 
 @app.get("/api/person")
 def person():
@@ -250,11 +251,12 @@ def account_export():
         return [{k: v for k, v in d.items() if k not in ("id", "user_id")} for d in out if d]
     data = {"exported_at": time.time(),
             "profile": mine("SELECT id,name,email,condition,created,consent_at FROM users WHERE id=?", "users")[0],
-            "typing_tests": mine("SELECT user_id,created,seconds,n_keys,n_windows,ensemble,probs,feats,wprobs FROM tests WHERE user_id=?", "tests"),
+            "typing_tests": mine("SELECT user_id,created,seconds,n_keys,n_windows,ensemble,probs,feats,wprobs,wfeats FROM tests WHERE user_id=?", "tests"),
             "monitoring_windows": mine("SELECT user_id,created,ensemble,probs,feats FROM passive WHERE user_id=?", "passive"),
             "agent": rows("SELECT created,last_seen,paused FROM agent_tokens WHERE user_id=?"),
             "stories": rows("SELECT created,title,body,role,anonymous,hidden FROM stories WHERE user_id=?"),
-            "personal_score": person_score(uid),
+            "tapping_tests": mine("SELECT user_id,created,right_presses,left_presses,score FROM tapping WHERE user_id=?", "tapping"),
+            "screening_result": screening(uid),
             "note": "Only key timings and left/right/space were ever stored, never which keys you pressed."}
     r = jsonify(data)
     r.headers["Content-Disposition"] = "attachment; filename=fingerprint-my-data.json"
@@ -268,7 +270,7 @@ def account_delete():
     if not r or not check_password_hash(r["pw"], ((request.get_json(silent=True) or {}).get("password") or "")[:128]):
         return jsonify(error="Wrong password."), 403
     db().execute("DELETE FROM story_reports WHERE story_id IN (SELECT id FROM stories WHERE user_id=?)", (uid,))
-    for table, col in (("tests", "user_id"), ("passive", "user_id"), ("agent_tokens", "user_id"),
+    for table, col in (("tests", "user_id"), ("passive", "user_id"), ("agent_tokens", "user_id"), ("tapping", "user_id"),
                        ("stories", "user_id"), ("story_reports", "user_id"), ("users", "id")):
         db().execute(f"DELETE FROM {table} WHERE {col}=?", (uid,))
     db().commit()
@@ -277,9 +279,9 @@ def account_delete():
 
 @app.get("/healthz")
 def healthz():
-    return jsonify(ok=True, models=len(MODELS), final_model=FINAL in MODELS)
+    return jsonify(ok=True, screening_model=FUSION.get("version"))
 
-# ---------------- test / prediction ----------------
+# ---------------- typing test (step 1 of the screening) ----------------
 @app.post("/api/test")
 @login_required
 def run_test():
@@ -288,30 +290,30 @@ def run_test():
     feats = window_features(df)
     if feats.empty:
         return jsonify(error="Not enough usable data. Type at least ~250 characters using both hands (and spaces), then try again."), 422
-    probs = predict_all(MODELS, feats)
-    wp = [round(float(x), 4) for x in MODELS[FINAL].predict_proba(feats[FEATURES])[:, 1]] if FINAL in MODELS else []
-    ens = float(np.median(wp)) if wp else float(np.median(list(probs.values())))  # this test's score = final model
+    wf = feats[FEATURES].round(4).values.tolist()
     avg = {k: round(float(feats[k].mean()), 4) for k in FEATURES}
     secs = float(j.get("seconds") or 0)
     uid = session["uid"]
-    cur = db().execute("INSERT INTO tests(user_id,created,seconds,n_keys,n_windows,ensemble,probs,feats,wprobs) VALUES(?,?,?,?,?,?,?,?,?)",
-                       (uid, time.time(), secs, len(df), len(feats), enc(ens, "tests", "ensemble", uid),
-                        enc(probs, "tests", "probs", uid), enc(avg, "tests", "feats", uid), enc(wp, "tests", "wprobs", uid)))
+    cur = db().execute("INSERT INTO tests(user_id,created,seconds,n_keys,n_windows,feats,wfeats) VALUES(?,?,?,?,?,?,?)",
+                       (uid, time.time(), secs, len(df), len(feats), enc(avg, "tests", "feats", uid), enc(wf, "tests", "wfeats", uid)))
     db().commit()
-    return jsonify(id=cur.lastrowid, ensemble=ens, models=probs, features=avg, n_keys=len(df), n_windows=len(feats),
-                   person=person_score(session["uid"]))
+    scr = screening(uid)
+    return jsonify(id=cur.lastrowid, features=avg, n_keys=len(df), n_windows=len(feats), person=scr["typing"], screening=scr)
 
 @app.get("/api/history")
 @login_required
 def history():
-    rows = db().execute("SELECT id,user_id,created,seconds,n_keys,n_windows,ensemble FROM tests WHERE user_id=? ORDER BY created DESC LIMIT 50",
+    rows = db().execute("SELECT id,created,seconds,n_keys,n_windows FROM tests WHERE user_id=? ORDER BY created DESC LIMIT 50",
                         (session["uid"],)).fetchall()
-    tests = [{k: v for k, v in d.items() if k != "user_id"} for d in (dec_row(r, "tests") for r in rows) if d]
-    return jsonify(tests=tests, person=person_score(session["uid"]))
+    tests = [dict(r) for r in rows]
+    scr = screening(session["uid"])
+    return jsonify(tests=tests, person=scr["typing"], screening=scr)
 
 @app.get("/api/metrics")
 def metrics():
-    return jsonify(METRICS)
+    """The screening model's evaluation (nested cross-validation), built by train_fusion.py."""
+    keep = ("cv", "cv_compare", "trained_on", "typing_input", "tapping_protocol", "C", "keep", "cutoff", "unsure_low", "unsure_high")
+    return jsonify({**FUSION["report"], "screening_model": {k: FUSION.get(k) for k in keep}})
 
 # ---------------- stories (people share their experience with Parkinson's) ----------------
 # Text is stored as plain text and always shown with textContent in the browser (never as HTML),
@@ -373,43 +375,34 @@ def stories_report(sid):
 # ---------------- community (real users of this app) ----------------
 @app.get("/api/community")
 def community():
-    rows = db().execute("""SELECT t.user_id, u.condition, t.ensemble, t.probs, t.feats FROM tests t
-                           JOIN users u ON u.id=t.user_id""").fetchall()
-    per_user, cond = {}, {}
-    for r in rows:  # the server decrypts in memory to compute group averages; nothing per person is returned
-        d = dec_row({k: r[k] for k in ("user_id", "ensemble", "probs", "feats")}, "tests")
-        if not d:
+    """Group numbers from the people who used this app. The server decrypts in memory; each person counts once and
+    nothing per person is returned."""
+    ids = [r[0] for r in db().execute("SELECT user_id FROM tests UNION SELECT user_id FROM passive UNION SELECT user_id FROM tapping")]
+    out = {"registered": db().execute("SELECT COUNT(*) FROM users").fetchone()[0],
+           "tests": db().execute("SELECT COUNT(*) FROM tests").fetchone()[0], "users": 0, "complete": 0,
+           "verdicts": {"low": 0, "unsure": 0, "high": 0}, "by_condition": {}}
+    pooled, taps = [], []
+    for uid in ids:
+        r = db().execute("SELECT id, condition FROM users WHERE id=?", (uid,)).fetchone()
+        if not r:
             continue
-        if r["user_id"] not in cond:
-            try:
-                cond[r["user_id"]] = VAULT.decrypt(r["condition"], "users", "condition", r["user_id"])
-            except TamperedError:
-                cond[r["user_id"]] = "unknown"
-        d["condition"] = cond[r["user_id"]]
-        per_user.setdefault(r["user_id"], []).append(d)
-    users = []
-    for uid, rs in per_user.items():
-        mp = {}
-        for r in rs:
-            for k, v in r["probs"].items():
-                mp.setdefault(k, []).append(v)
-        fm = {}
-        for r in rs:
-            for k, v in r["feats"].items():
-                fm.setdefault(k, []).append(v)
-        users.append({"cond": rs[0]["condition"], "n": len(rs), "ens": np.mean([r["ensemble"] for r in rs]),
-                      "models": {k: np.mean(v) for k, v in mp.items()}, "feats": {k: np.mean(v) for k, v in fm.items()}})
-    out = {"users": len(users), "tests": len(rows), "registered": db().execute("SELECT COUNT(*) FROM users").fetchone()[0]}
-    if not users:
-        return jsonify(out)
-    ens = np.array([u["ens"] for u in users])
-    out.update(mean=float(ens.mean()), std=float(ens.std()), median=float(np.median(ens)),
-               hist=np.histogram(ens, bins=10, range=(0, 1))[0].tolist(),
-               models={k: float(np.mean([u["models"][k] for u in users])) for k in users[0]["models"]},
-               features={k: float(np.mean([u["feats"][k] for u in users])) for k in FEATURES},
-               by_condition={c: {"users": len(s), "mean": float(np.mean([u["ens"] for u in s]))}
-                             for c in ("parkinson", "control", "unknown")
-                             if (s := [u for u in users if u["cond"] == c])})
+        u = dec_row(r, "users") or {}
+        cond = u.get("condition") if u.get("condition") in ("parkinson", "control") else "unknown"
+        feats, tap = person_windows(uid), latest_tapping(uid)
+        out["users"] += 1
+        if feats:
+            pooled.append(person_features(feats))
+        if tap:
+            taps.append(tap["score"])
+        if len(feats) >= MIN_WINDOWS and tap:
+            v = combined(pooled[-1], tap["score"])["verdict"]
+            out["complete"] += 1; out["verdicts"][v] += 1
+            g = out["by_condition"].setdefault(cond, {"users": 0, "low": 0, "unsure": 0, "high": 0})
+            g["users"] += 1; g[v] += 1
+    if pooled:
+        out["features"] = {k: round(float(np.mean([p[k] for p in pooled])), 4) for k in FEATURES}
+    if taps:
+        out["tapping"] = round(float(np.mean(taps)), 1)
     return jsonify(out)
 
 # ---------------- background agent (passive, all-day monitoring) ----------------
@@ -466,16 +459,10 @@ def agent_ingest():
         return jsonify(error="Bad payload."), 400
     feats = window_features(events_to_frame(events))
     now = time.time()
-    if not feats.empty:
-        X = feats[FEATURES]
-        P = {n: m.predict_proba(X)[:, 1] for n, m in MODELS.items()}
-        for i in range(len(feats)):
-            probs = {n: float(P[n][i]) for n in P}
-            u = a["user_id"]
-            db().execute("INSERT INTO passive(user_id,created,ensemble,probs,feats) VALUES(?,?,?,?,?)",
-                         (u, now, enc(float(probs.get(FINAL, np.mean(list(probs.values())))), "passive", "ensemble", u),
-                          enc(probs, "passive", "probs", u),
-                          enc({k: round(float(feats[k].iloc[i]), 4) for k in FEATURES}, "passive", "feats", u)))
+    u = a["user_id"]
+    for i in range(len(feats)):
+        db().execute("INSERT INTO passive(user_id,created,feats) VALUES(?,?,?)",
+                     (u, now, enc({k: round(float(feats[k].iloc[i]), 4) for k in FEATURES}, "passive", "feats", u)))
     db().execute("UPDATE agent_tokens SET last_seen=? WHERE user_id=?", (now, a["user_id"]))
     db().commit()
     return jsonify(ok=True, windows=int(len(feats)))
@@ -489,24 +476,18 @@ def passive_summary():
     except ValueError:
         since = now - 86400
     rows = [d for d in (dec_row(r, "passive") for r in db().execute(
-        "SELECT user_id,created,ensemble,probs,feats FROM passive WHERE user_id=? AND created>=? ORDER BY created",
-        (session["uid"], since)).fetchall()) if d]
-    alltime = [d["ensemble"] for d in (dec_row(r, "passive") for r in db().execute(
-        "SELECT user_id,ensemble FROM passive WHERE user_id=?", (session["uid"],)).fetchall()) if d]
-    out = {"windows": len(rows), "all_time_windows": len(alltime),
-           "all_time_mean": float(np.mean(alltime)) if alltime else None, "person": person_score(session["uid"])}
+        "SELECT user_id,created,feats FROM passive WHERE user_id=? AND created>=? ORDER BY created",
+        (session["uid"], since)).fetchall()) if d and d["feats"]]
+    out = {"windows": len(rows), "keys": len(rows) * 200, "screening": screening(session["uid"]),
+           "all_time_windows": db().execute("SELECT COUNT(*) FROM passive WHERE user_id=?", (session["uid"],)).fetchone()[0]}
+    out["person"] = out["screening"]["typing"]
     if rows:
-        ens = np.array([r["ensemble"] for r in rows])
-        pj = [r["probs"] for r in rows]
-        fj = [r["feats"] for r in rows]
         buckets = {}
         for r in rows:
-            buckets.setdefault(int((r["created"] - since) // 3600), []).append(r["ensemble"])
-        out.update(mean=float(np.median(ens)), std=float(ens.std()), keys=len(rows) * 200,
-                   models={k: float(np.mean([p[k] for p in pj])) for k in pj[0]},
-                   features={k: float(np.mean([f[k] for f in fj])) for k in FEATURES},
-                   timeline=[{"h": h, "n": len(v), "mean": float(np.mean(v))} for h, v in sorted(buckets.items())],
-                   recent=[{"t": r["created"], "p": r["ensemble"]} for r in rows[-15:]][::-1])
+            h = int((r["created"] - since) // 3600); buckets[h] = buckets.get(h, 0) + 1
+        out.update(features={k: float(np.mean([r["feats"][k] for r in rows])) for k in FEATURES},
+                   timeline=[{"h": h, "n": n} for h, n in sorted(buckets.items())],
+                   recent=[{"t": r["created"]} for r in rows[-15:]][::-1])
     return jsonify(out)
 
 @app.post("/api/passive/delete")
@@ -561,11 +542,57 @@ def places():
     return jsonify(error=f"All map servers are busy right now ({last}). Try again in a minute, or use the Google Maps buttons below.",
                    query=places_query(lat, lon, r), mirrors=OVERPASS), 503
 
+# ---------------- finger-tapping test + combined screening (experimental, see fusion.py) ----------------
+def latest_tapping(uid):
+    r = db().execute("SELECT user_id, created, right_presses, left_presses, score FROM tapping WHERE user_id=? "
+                     "ORDER BY created DESC LIMIT 1", (uid,)).fetchone()
+    d = dec_row(r, "tapping") if r else None
+    return {k: d[k] for k in ("created", "right_presses", "left_presses", "score")} if d else None
+
+def screening(uid):
+    """The app's one screening result. Both steps are required: typing (>= MIN_WINDOWS windows) AND a tapping test.
+    Model: logistic regression on the 14 typing features pooled over all windows + tapping presses (fusion.py)."""
+    feats = person_windows(uid)
+    typing, tap = person_score(uid, feats), latest_tapping(uid)
+    out = {"typing": typing, "tapping": tap, "ready": bool(typing["ready"] and tap), "result": None,
+           "steps": {"typing": bool(typing["ready"]), "tapping": bool(tap)},
+           "model": {"cv": FUSION["cv"], "cv_compare": FUSION.get("cv_compare"), "trained_on": FUSION["trained_on"],
+                     "unsure_low": FUSION["unsure_low"], "unsure_high": FUSION["unsure_high"], "tap_seconds": TAP_SECONDS}}
+    if out["ready"]:
+        out["result"] = combined(person_features(feats), tap["score"])
+    return out
+
+@app.post("/api/tapping")
+@login_required
+def tapping_save():
+    j = request.get_json(silent=True) or {}
+    hands = j.get("hands") if isinstance(j.get("hands"), dict) else {}
+    counts = {}
+    for hand in ("right", "left"):
+        ev = hands.get(hand)
+        if not isinstance(ev, list) or len(ev) > 2000:
+            return jsonify(error="Both hands are needed (right and left)."), 422
+        counts[hand] = alternating_presses(ev)
+    if min(counts.values()) < 10:
+        return jsonify(error="Too few alternating presses. Tap Q and P one after the other for the whole minute."), 422
+    uid = session["uid"]; score = (counts["right"] + counts["left"]) / 2
+    db().execute("INSERT INTO tapping(user_id,created,right_presses,left_presses,score) VALUES(?,?,?,?,?)",
+                 (uid, time.time(), enc(counts["right"], "tapping", "right_presses", uid),
+                  enc(counts["left"], "tapping", "left_presses", uid), enc(score, "tapping", "score", uid)))
+    db().commit()
+    return jsonify(ok=True, right=counts["right"], left=counts["left"], score=score, combined=screening(uid))
+
+@app.get("/api/combined")
+@login_required
+def combined_get():
+    return jsonify(screening(session["uid"]))
+
 # ---------------- pages ----------------
 PAGES = {"": "index.html", "login": "login.html", "register": "register.html",
          "results": "performance.html", "performance": "performance.html", "about": "about.html",
          "community": "community.html", "monitor": "monitor.html", "doctors": "doctors.html",
-         "privacy": "privacy.html", "account": "account.html", "stories": "stories.html"}
+         "privacy": "privacy.html", "account": "account.html", "stories": "stories.html",
+         "tapping": "tapping.html"}
 
 @app.get("/", defaults={"p": ""})
 @app.get("/<p>")
@@ -575,6 +602,5 @@ def page(p):
     return send_from_directory(str(BASE / "static"), PAGES[p])
 
 init_db()
-ensure_models()
 if __name__ == "__main__":
     app.run(host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", 5000)), debug=False)
