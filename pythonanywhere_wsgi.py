@@ -14,6 +14,9 @@ os.environ["FINGERPRINT_SECRET"] = "PASTE-A-LONG-RANDOM-TEXT-HERE"   # never put
 # Keep a copy somewhere safe: if it is lost, the encrypted data cannot be recovered.
 os.environ["FINGERPRINT_DATA_KEY"] = "PASTE-THE-GENERATED-KEY-HERE"
 os.environ["FINGERPRINT_DB"] = f"{PROJECT}/fingerprint.db"
+# one thread for numpy/scikit-learn: their background threads can freeze PythonAnywhere's web workers
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
 if PROJECT not in sys.path:
     sys.path.insert(0, PROJECT)

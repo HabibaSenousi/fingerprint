@@ -2,17 +2,15 @@
 <body><nav></nav><main>
 <span class="tag">Keystroke dynamics · screening prototype 2030</span>
 <h1>Your typing rhythm<br>says <em>more than you think.</em></h1>
-<p class="lead">Type freely for a few minutes. Your key hold times and the gaps between keys go to our server, become the same 14 features used in the project, and are scored by every trained model.</p>
+<p class="lead">Type freely for a few minutes. Your key hold times and the gaps between keys go to our server, become the same 14 features used in the project, and are scored by our final model.</p>
 
 <div class="card" style="margin-top:26px"><h2>Live typing lab</h2>
 <div class="pbar"><i id="pb"></i></div>
 <div class="chips" style="margin-bottom:12px"><span class="chip">Duration <select id="dur" style="width:auto;padding:2px 6px;border-radius:8px"><option value="60">1 min</option><option value="180" selected>3 min</option></select></span><span class="chip" id="kc">0 keystrokes</span><span class="chip" id="tm">3:00</span></div>
-<div class="kbd" id="kbd"></div>
-<canvas class="wave" id="wv" width="900" height="90"></canvas>
-<div class="live"><div><b id="l1">–</b><span>AVG HOLD (ms)</span></div><div><b id="l2">–</b><span>AVG FLIGHT (ms)</span></div><div><b id="l3">–</b><span>HOLD VARIABILITY</span></div><div><b id="l4">–</b><span>KEYS / MIN</span></div></div>
+<div class="kpm"><b id="kpm">0</b><span>KEYS PER MINUTE</span></div>
 <textarea id="ta" placeholder="Press Start, then type anything: describe your day, a story, an email…" disabled style="margin-top:14px"></textarea>
 <div class="row"><button class="btn" id="go">Start test</button><button class="btn g" id="rs">Reset</button><span id="live"></span></div>
-<div class="note">Blue = left hand, gold = right hand, red = space. Browsers only allow reading keys typed inside this box. Only timings and key side are sent, never the text.</div></div>
+<div class="note">Type in the box above. Only key timings and left/right/space are sent, never the text.</div></div>
 
 <div class="grid" id="out" style="display:none">
  <div class="card"><div class="gauge" id="g"><div><span><strong id="pc">0%</strong><small id="gl">YOUR SCORE</small></span></div></div><p id="vd" style="text-align:center;font-weight:700;margin:20px 0 4px"></p><p id="meta" class="lead" style="text-align:center;font-size:.8rem;margin:0 auto"></p></div>
@@ -30,33 +28,28 @@ const LH=new Set("qwertasdfgzxcvb12345".split("")),RH=new Set("yuiophjklnm67890,
 const CM={Space:" ",Comma:",",Period:".",Semicolon:";",Quote:"'",Slash:"/",Minus:"-"};
 const codeCh=c=>c.startsWith("Key")?c[3].toLowerCase():c.startsWith("Digit")?c[5]:(CM[c]||"");
 const hand=k=>k===" "?"S":LH.has(k)?"L":RH.has(k)?"R":null;
-let ev=[],down={},running=false,t0=0,timer=null,REF=null;
-const ta=$("#ta"),wv=$("#wv"),wx=wv.getContext("2d");
-/* keyboard visual */
-$("#kbd").innerHTML=["1234567890","qwertyuiop","asdfghjkl","zxcvbnm"].map(r=>`<div class="r">${[...r].map(k=>`<div class="key" data-k="${k}">${k}</div>`).join("")}</div>`).join("")+`<div class="r"><div class="key sp" data-k=" ">SPACE</div></div>`;
-const kel=k=>document.querySelector(`.key[data-k="${k===" "?" ":k}"]`);
-function wave(){const w=wv.width,h=wv.height;wx.clearRect(0,0,w,h);const d=ev.slice(-70).map(e=>e.u-e.d);
- wx.strokeStyle="rgba(255,243,176,.07)";for(let i=1;i<4;i++){wx.beginPath();wx.moveTo(0,h*i/4);wx.lineTo(w,h*i/4);wx.stroke()}
- if(d.length<2)return;wx.beginPath();d.forEach((v,i)=>{const x=i/69*w,y=h-8-Math.min(v,260)/260*(h-16);i?wx.lineTo(x,y):wx.moveTo(x,y)});
- wx.strokeStyle="#E09F3E";wx.lineWidth=2;wx.shadowColor="#E09F3E";wx.shadowBlur=12;wx.stroke();wx.shadowBlur=0}
-function liveStats(){const n=ev.length;if(n<3)return;const H=ev.map(e=>e.u-e.d),m=H.reduce((a,b)=>a+b,0)/n,sd=Math.sqrt(H.reduce((a,b)=>a+(b-m)**2,0)/n);
- const f=[];for(let i=1;i<n;i++){const g=ev[i].d-ev[i-1].u;if(g>0&&g<4000)f.push(g)}
- $("#l1").textContent=Math.round(m);$("#l2").textContent=f.length?Math.round(f.reduce((a,b)=>a+b,0)/f.length):"–";$("#l3").textContent=Math.round(sd);
- $("#l4").textContent=Math.round(n/Math.max(1,(performance.now()-t0)/60000))}
-ta.addEventListener("keydown",e=>{if(!running||e.repeat)return;const ch=codeCh(e.code),h=hand(ch);if(h){down[e.code]={t:performance.now(),h};const k=kel(ch);if(k)k.classList.add("hot",h)}});
-ta.addEventListener("keyup",e=>{const ch=codeCh(e.code),k=kel(ch);if(k)k.classList.remove("hot","L","R","S");const d=down[e.code];if(!running||!d)return;delete down[e.code];const u=performance.now();
- if(u-d.t<2000){ev.push({h:d.h,d:d.t,u});$("#kc").textContent=ev.length+" keystrokes";wave();liveStats()}});
+let ev=[],down={},running=false,t0=0,timer=null,REF=null,lastSecs=0;
+const ta=$("#ta");
+/* live typing speed: recorded keystrokes per minute since Start */
+function liveStats(){if(!running)return;$("#kpm").textContent=Math.round(ev.length/Math.max(1/60,(performance.now()-t0)/60000))}
+ta.addEventListener("keydown",e=>{if(!running||e.repeat)return;const ch=codeCh(e.code),h=hand(ch);if(h)down[e.code]={t:performance.now(),h}});
+ta.addEventListener("keyup",e=>{const d=down[e.code];if(!running||!d)return;delete down[e.code];const u=performance.now();
+ if(u-d.t<2000){ev.push({h:d.h,d:d.t,u});$("#kc").textContent=ev.length+" keystrokes";liveStats()}});
 const fmt=s=>Math.floor(s/60)+":"+String(s%60).padStart(2,"0");
-function reset(){clearInterval(timer);running=false;ev=[];down={};ta.value="";ta.disabled=true;$("#kc").textContent="0 keystrokes";$("#tm").textContent=fmt(+$("#dur").value);$("#go").textContent="Start test";$("#live").textContent="";$("#out").style.display="none";$("#fc").style.display="none";$("#pb").style.width="0";["l1","l2","l3","l4"].forEach(i=>$("#"+i).textContent="–");wave()}
+function reset(){clearInterval(timer);running=false;ev=[];down={};ta.value="";ta.disabled=true;$("#kc").textContent="0 keystrokes";$("#tm").textContent=fmt(+$("#dur").value);$("#go").textContent="Start test";$("#live").textContent="";$("#out").style.display="none";$("#fc").style.display="none";$("#pb").style.width="0";$("#kpm").textContent="0"}
 function start(){if(!ME){location.href="/login";return}reset();running=true;t0=performance.now();ta.disabled=false;ta.focus();$("#go").textContent="Finish now";$("#live").innerHTML='<span class="rec"></span>Recording';
- const D=+$("#dur").value;timer=setInterval(()=>{const el=(performance.now()-t0)/1000,left=Math.max(0,D-Math.floor(el));$("#tm").textContent=fmt(left);$("#pb").style.width=Math.min(100,el/D*100)+"%";if(!left)finish()},200)}
-async function finish(){clearInterval(timer);running=false;ta.disabled=true;$("#go").textContent="Start test";$("#live").textContent="Analysing on the server…";
+ const D=+$("#dur").value;timer=setInterval(()=>{const el=(performance.now()-t0)/1000,left=Math.max(0,D-Math.floor(el));$("#tm").textContent=fmt(left);$("#pb").style.width=Math.min(100,el/D*100)+"%";liveStats();if(!left)finish()},200)}
+async function finish(){clearInterval(timer);running=false;lastSecs=(performance.now()-t0)/1000;ta.disabled=true;$("#go").textContent="Start test";$("#live").textContent="Analysing on the server…";
  try{const r=await api("/api/test",{events:ev,seconds:(performance.now()-t0)/1000});$("#live").textContent="";show(r);loadHist()}catch(x){$("#live").textContent=x.message}}
+/* typing speed: keys per minute (words per minute = keys / 5, the usual typing-test convention) */
+function speedLine(n){if(!lastSecs)return"";const kpm=Math.round(n/Math.max(1,lastSecs)*60);let best=kpm;
+ try{best=Math.max(kpm,+localStorage.getItem("fp_best_kpm")||0);localStorage.setItem("fp_best_kpm",best)}catch(e){}
+ return `<p class="speed"><b>${kpm}</b> keys/min <span>≈ ${Math.round(kpm/5)} words/min</span>${best>kpm?` · <span>your best ${best} keys/min</span>`:kpm>0?` · <span>new personal best</span>`:""}</p>`}
 function personText(P){return P.ready?`Based on all ${P.windows} of your windows (median, final model).`:`Not enough data yet: ${P.windows} of ${P.needed} windows (about ${(P.needed*200).toLocaleString()} keystrokes). Take more tests or turn on the all-day Monitor.`}
 function show(r){const P=r.person;$("#out").style.display="";$("#g").style.setProperty("--p",P.ready?Math.round(P.score*100):0);$("#pc").textContent=P.ready?pct(P.score):P.windows+"/"+P.needed;$("#gl").textContent=P.ready?"YOUR SCORE":"WINDOWS SO FAR";$("#vd").textContent=P.ready?verdict(P.score):"Not enough data yet";
  $("#meta").textContent=personText(P);
  const fin=Object.keys(r.models).find(k=>k.startsWith("Final model")),others=Object.fromEntries(Object.entries(r.models).filter(([k])=>k!==fin));
- $("#pm").innerHTML=`<p class="lead" style="margin:0 0 8px">${r.n_keys} keystrokes · ${r.n_windows} window${r.n_windows>1?"s":""} of 200 · saved to your account</p>`+bars(fin?{[fin]:r.models[fin]}:{"Final model":r.ensemble});
+ $("#pm").innerHTML=`<p class="lead" style="margin:0 0 8px">${r.n_keys} keystrokes · ${r.n_windows} window${r.n_windows>1?"s":""} of 200 · saved to your account</p>${speedLine(r.n_keys)}`+bars(fin?{[fin]:r.models[fin]}:{"Final model":r.ensemble});
  $("#po").innerHTML=bars(others,"var(--mut)");$("#os").textContent=`Show the other ${Object.keys(others).length} models (for comparison only)`;$(".others").style.display=Object.keys(others).length?"":"none";
  if(REF){$("#fc").style.display="";$("#ft").innerHTML="<tr><th>Feature</th><th>You</th><th>Control avg</th><th>Parkinson avg</th></tr>"+Object.keys(r.features).map(k=>{const f=x=>x.toFixed(k.startsWith("asym")?3:1);return `<tr><td>${k}</td><td><b>${f(r.features[k])}</b></td><td>${f(REF.control[k])}</td><td>${f(REF.parkinson[k])}</td></tr>`}).join("")}
  fx();$("#out").scrollIntoView({behavior:"smooth"})}
