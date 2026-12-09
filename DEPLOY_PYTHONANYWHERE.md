@@ -6,7 +6,7 @@ so it stays on. Accounts and results are kept between restarts.
 
 ## 1. Sign up
 pythonanywhere.com → Pricing & signup → **Create a Beginner account** (free).
-In these steps the username is `habibasenousi`; if yours differs, use yours.
+In these steps the username is `fingerprint`; if yours differs, use yours.
 
 ## 2. Get the code (one time)
 Dashboard → **New console: Bash**, then run:
@@ -26,14 +26,24 @@ python3.12 -c "import secrets; print(secrets.token_urlsafe(32))"
 
 ## 4. Point it at the app
 Still on the Web tab:
-1. Click the **WSGI configuration file** link (`/var/www/habibasenousi_pythonanywhere_com_wsgi.py`).
+1. Click the **WSGI configuration file** link (`/var/www/fingerprint_pythonanywhere_com_wsgi.py`).
 2. Delete everything in it and paste the contents of `pythonanywhere_wsgi.py` from this project.
 3. Replace `PASTE-A-LONG-RANDOM-TEXT-HERE` with any long random text and `PASTE-THE-GENERATED-KEY-HERE`
    with the key from step 2 (keep the quotes) → **Save**.
 4. Back on the Web tab, under **Security**, turn **Force HTTPS** on.
 5. Press the big green **Reload** button.
 
-Open `https://habibasenousi.pythonanywhere.com`, and `/healthz` should show `"ok": true`.
+Open `https://fingerprint.pythonanywhere.com`, and `/healthz` should show `"ok": true`.
+
+## Optional: smart answers in the Ask chat (Google Gemini)
+1. In a Bash console: `pip3.12 install --user google-genai`
+2. In the WSGI file, un-comment the `GEMINI_API_KEY` line and paste your key (keep the quotes) → **Save** → **Reload**.
+3. Check that the free plan can reach Google (free accounts can only reach allow-listed sites):
+   ```bash
+   cd ~/fingerprint && GEMINI_API_KEY=your-key python3.12 -c "from chatbot import ask_gemini; print(ask_gemini('What is Parkinson disease?'))"
+   ```
+   An answer = it works. `None` = the key is wrong or Google is not reachable from the free plan; the chat then keeps
+   working with its local topic buttons (you can ask PythonAnywhere to allow-list `generativelanguage.googleapis.com`).
 
 ## Updating after a change
 One command on your Mac, from the project folder:

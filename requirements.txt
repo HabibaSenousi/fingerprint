@@ -6,3 +6,4 @@ xgboost
 joblib
 cryptography>=42
 gunicorn>=22
+google-genai

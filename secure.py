@@ -1,7 +1,8 @@
 """Encryption at rest for Fingerprint's health data (AES-256-GCM).
 
-What is encrypted: the self-reported diagnosis, every typing-test and monitoring score, the per-model
-probabilities and the typing features. Names, emails and public stories are not (login needs the email).
+What is encrypted: the self-reported diagnosis, the typing features of every test and monitoring window, the
+tapping counts (and the scores of the old typing-only model in older rows). Names, emails and public stories are
+not (login needs the email).
 
 Design
 - AES-256-GCM (authenticated encryption): confidentiality + tamper detection in one step.

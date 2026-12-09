@@ -3,7 +3,8 @@ Production: gunicorn app:app (see Dockerfile / DEPLOY.md). Settings come from en
   PRODUCTION=1           secure cookies, HSTS, trust the hosting proxy
   FINGERPRINT_SECRET     session signing key (required in production)
   FINGERPRINT_DB         path of the SQLite database file
-  FINGERPRINT_DATA_KEY   AES-256 key that encrypts health data at rest (required in production; see secure.py)"""
+  FINGERPRINT_DATA_KEY   AES-256 key that encrypts health data at rest (required in production; see secure.py)
+  GEMINI_API_KEY         optional: smart answers in the Ask chat (see chatbot.py)"""
 import hashlib, json, os, re, secrets, sqlite3, time, urllib.parse, urllib.request
 from collections import defaultdict, deque
 from datetime import timedelta
@@ -15,7 +16,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from features import FEATURES, events_to_frame, person_features, window_features
 from secure import TamperedError, Vault, load_key
 from fusion import MODEL as FUSION, TAP_SECONDS, alternating_presses, combined
-from chatbot import top_intents
+from chatbot import top_intents, ask_gemini, ask_gemini_audio
 
 BASE = Path(__file__).resolve().parent
 PRODUCTION = os.environ.get("PRODUCTION") == "1"
@@ -41,7 +42,8 @@ if PRODUCTION:  # the hosting platform's proxy terminates HTTPS; trust its clien
 # ---------------- security: JSON-only writes, rate limits, headers ----------------
 LIMITS = {"/api/login": (10, 300), "/api/register": (5, 3600), "/api/test": (40, 3600),
           "/api/places": (30, 600), "/api/account/delete": (5, 3600), "/api/agent/token": (10, 3600),
-          "/api/stories": (5, 3600), "/api/tapping": (10, 3600), "/api/chat": (200, 3600)}
+          "/api/stories": (5, 3600), "/api/tapping": (10, 3600), "/api/chat": (200, 3600), "/api/chat/audio": (30, 3600),
+          "/api/agent/ingest": (600, 3600), "/api/agent/ping": (600, 3600)}
 POST_ONLY_LIMITS = {"/api/stories", "/api/tapping"}
 _HITS = defaultdict(deque)
 CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
@@ -52,7 +54,12 @@ CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 
 @app.before_request
 def guard():
     # Cross-site forms cannot send application/json without a CORS preflight, so this blocks CSRF on every write.
-    if request.method == "POST" and request.path.startswith("/api/") and not request.is_json:
+    # The one multipart upload (a voice question) must carry a custom header instead, which a cross-site form
+    # cannot set either.
+    if request.method == "POST" and request.path == "/api/chat/audio":
+        if request.headers.get("X-Requested-With") != "fetch":
+            return jsonify(error="Missing request header."), 403
+    elif request.method == "POST" and request.path.startswith("/api/") and not request.is_json:
         return jsonify(error="Requests must be JSON."), 415
     lim = LIMITS.get(request.path)
     if request.path in POST_ONLY_LIMITS and request.method != "POST":
@@ -73,7 +80,7 @@ def security_headers(r):
     h["X-Content-Type-Options"] = "nosniff"
     h["X-Frame-Options"] = "DENY"
     h["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    h["Permissions-Policy"] = "geolocation=(self), camera=(), microphone=()"
+    h["Permissions-Policy"] = "geolocation=(self), camera=(), microphone=(self)"
     if PRODUCTION:
         h["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     if request.path.startswith("/api/"):
@@ -219,11 +226,15 @@ def register():
     session["uid"] = cur.lastrowid
     return jsonify(ok=True)
 
+DUMMY_HASH = generate_password_hash(secrets.token_hex(16))   # checked when the email is unknown
+
 @app.post("/api/login")
 def login():
     j = request.get_json(silent=True) or {}
     r = db().execute("SELECT * FROM users WHERE email=?", ((j.get("email") or "").strip().lower(),)).fetchone()
-    if not r or not check_password_hash(r["pw"], (j.get("password") or "")[:128]):
+    # always run one slow password check, so response time does not reveal whether an email is registered
+    ok = check_password_hash(r["pw"] if r else DUMMY_HASH, (j.get("password") or "")[:128])
+    if not r or not ok:
         return jsonify(error="Wrong email or password."), 401
     session.clear()
     session.permanent = True
@@ -373,14 +384,51 @@ def stories_report(sid):
     db().commit()
     return jsonify(ok=True)
 
-# ---------------- help chat: a small model picks the topic, answers are pre-written (static/chat.html) ----------------
+# ---------------- help chat: local topic model + opt-in Google Gemini answers (chatbot.py, static/chat.html) ----------------
 @app.post("/api/chat")
 def chat_api():
     data = request.get_json(silent=True)
-    text = str(data.get("text", ""))[:300].strip() if isinstance(data, dict) else ""
+    text = str(data.get("text", ""))[:1000].strip() if isinstance(data, dict) else ""
     if not text:
         return jsonify(error="Type a question."), 400
-    return jsonify(intents=top_intents(text))   # the question is not stored or logged
+    history = data.get("history")
+    intents = top_intents(text)
+    reply = ask_gemini(text, history=history) if data.get("use_ai") is True else None   # Google only if opted in
+    payload = {"intents": intents}
+    if reply:
+        payload["reply"] = reply
+    return jsonify(payload)   # the question is not stored or logged
+
+@app.post("/api/chat/audio")
+def chat_audio_api():
+    if request.form.get("use_ai") != "1":   # a voice question always goes to Google, so it needs the opt-in
+        return jsonify(error="Turn on smart answers to ask by voice."), 400
+    audio_file = request.files.get("audio")
+    if not audio_file:
+        return jsonify(error="No audio recording received."), 400
+    raw_bytes = audio_file.read()
+    if not raw_bytes:
+        return jsonify(error="Empty audio recording."), 400
+    if len(raw_bytes) > 8_000_000:
+        return jsonify(error="Audio recording is too large."), 413
+    mime_type = (audio_file.mimetype or request.form.get("mime_type") or "audio/webm").split(";")[0].strip()
+    if not mime_type.startswith("audio/"):
+        mime_type = "audio/webm"
+    raw_history = request.form.get("history", "")
+    history = None
+    if raw_history:
+        try:
+            parsed = json.loads(raw_history)
+            if isinstance(parsed, list):
+                history = parsed
+        except Exception:
+            history = None
+    result = ask_gemini_audio(raw_bytes, mime_type=mime_type, history=history)
+    if not result or not result.get("reply"):
+        return jsonify(error="Could not process audio right now. Please try again or type your question."), 503
+    transcript = result.get("transcript") or ""
+    intents = top_intents(transcript) if transcript.strip() else []
+    return jsonify(transcript=transcript, reply=result["reply"], intents=intents)
 
 # ---------------- community (real users of this app) ----------------
 @app.get("/api/community")
@@ -543,6 +591,8 @@ def places():
             req = urllib.request.Request(url, data=data, headers={"User-Agent": "Fingerprint-student-project/1.0"})
             with urllib.request.urlopen(req, timeout=25) as resp:
                 els = json.loads(resp.read().decode("utf-8")).get("elements", [])
+            if len(_PLACES_CACHE) > 500:   # bounded memory: drop the cache rather than grow forever
+                _PLACES_CACHE.clear()
             _PLACES_CACHE[key] = (time.time(), els)
             return jsonify(elements=els)
         except Exception as e:  # busy server, timeout or network problem: try the next mirror
@@ -552,7 +602,7 @@ def places():
     return jsonify(error=f"All map servers are busy right now ({last}). Try again in a minute, or use the Google Maps buttons below.",
                    query=places_query(lat, lon, r), mirrors=OVERPASS), 503
 
-# ---------------- finger-tapping test + combined screening (experimental, see fusion.py) ----------------
+# ---------------- step 2: finger-tapping test, and the screening result (see fusion.py) ----------------
 def latest_tapping(uid):
     r = db().execute("SELECT user_id, created, right_presses, left_presses, score FROM tapping WHERE user_id=? "
                      "ORDER BY created DESC LIMIT 1", (uid,)).fetchone()

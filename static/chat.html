@@ -2,11 +2,12 @@
 <style>#log{height:55vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid #8884;border-radius:12px}.m{padding:10px 14px;border-radius:12px;max-width:85%;white-space:pre-line;border:1px solid #8884}.u{align-self:flex-end;background:rgba(224,159,62,.16)}.b{align-self:flex-start}#q{width:70%;padding:10px;font:inherit}.chips button{margin:4px}.lead a{color:var(--ac)}</style></head>
 <body><nav></nav><main>
 <span class="tag">Help chat · general information</span><h1>Ask about<br><em>Parkinson’s.</em></h1>
-<p class="lead">General information, not medical advice. A small model suggests the topic; answers are pre-written. Messages are sent to our server to find the topic and are not saved. Sources: <a href="https://www.ninds.nih.gov/health-information/disorders/parkinsons-disease" target="_blank" rel="noopener">NINDS</a> and <a href="https://www.mayoclinic.org/diseases-conditions/parkinsons-disease" target="_blank" rel="noopener">Mayo Clinic</a>.</p>
+<p class="lead">General information, not medical advice. A small model on our server suggests the topic and shows pre-written answers. If you switch on <b>smart answers</b>, your question (or voice recording) is also sent to Google Gemini to write a reply: Google may keep it to improve its products and its staff may read it, so do not include names or personal details. We do not store your questions. Sources for the pre-written answers: <a href="https://www.ninds.nih.gov/health-information/disorders/parkinsons-disease" target="_blank" rel="noopener">NINDS</a> and <a href="https://www.mayoclinic.org/diseases-conditions/parkinsons-disease" target="_blank" rel="noopener">Mayo Clinic</a>.</p>
 <div class="card">
 <div id="log" aria-live="polite"></div>
 <p class="chips" id="chips"></p>
-<div><input id="q" maxlength="300" placeholder="Type your question" aria-label="Your question"> <button class="btn" id="send">Send</button></div>
+<label style="display:flex;gap:8px;align-items:center;font-size:.88rem;margin:0 0 10px;cursor:pointer"><input type="checkbox" id="ai" style="width:18px;height:18px;flex:none;margin:0;padding:0"> Smart answers with Google Gemini (sends your question or voice to Google)</label>
+<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input id="q" maxlength="1000" placeholder="Type your question or record voice" aria-label="Your question" style="flex:1;min-width:200px;width:auto"><button class="btn g" type="button" id="rec" title="Record voice question">🎤 Record</button><button class="btn" type="button" id="send">Send</button></div><div id="recStatus" style="font-size:.82rem;color:var(--mut);margin-top:6px"></div>
 </div>
 </main>
 <script src="/static/common.js"></script>
@@ -38,20 +39,87 @@ emotions:["Feelings","What you feel matters. Anxiety and depression can come wit
 result:["My result","Your result combines your typing and the 2-minute tapping test. It was tested on clinic patients, not yet on this app’s users, so it cannot confirm or rule out Parkinson’s. See a doctor if you have symptoms, whatever it says."],
 other:["Something else","I don’t have a reliable answer for that. Please ask a doctor. In an emergency call 123."]};
 const log=document.getElementById("log"),q=document.getElementById("q");
-function add(t,c){const d=document.createElement("div");d.className="m "+c;d.textContent=t;log.appendChild(d);log.scrollTop=log.scrollHeight;return d}
+function add(t,c){const d=document.createElement("div");d.className="m "+c;if(/[\u0600-\u06FF]/.test(t)){d.dir="rtl";d.style.textAlign="right"}d.textContent=t;log.appendChild(d);log.scrollTop=log.scrollHeight;return d}
 const button=(k)=>{const b=document.createElement("button");b.className="btn g";b.textContent=A[k][0];b.onclick=()=>{add(A[k][0],"u");add(A[k][1],"b")};return b};
+const HISTORY=[],ai=document.getElementById("ai");
+try{ai.checked=localStorage.getItem("fp_ai")==="1"}catch(e){}
+ai.onchange=()=>{try{localStorage.setItem("fp_ai",ai.checked?"1":"0")}catch(e){}document.getElementById("recStatus").textContent=""};
 async function ask(text){text=text.trim();if(!text)return;add(text,"u");
-const c=COMMON.filter(x=>x[0].test(text)).slice(0,3);
 const u=URGENT.find(x=>x[0].test(text));if(u){add(u[1],"b");return}
+const thinking=add("...","b");
+try{const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text,history:HISTORY,use_ai:ai.checked})});
+if(!r.ok)throw 0;const {intents,reply}=await r.json();thinking.remove();
+if(reply){add(reply,"b");HISTORY.push({role:"user",text},{role:"model",text:reply});if(HISTORY.length>10)HISTORY.splice(0,HISTORY.length-10);return}
 const t=SMALL.find(x=>x[0].test(text.replace(/[!?.,]+/g," ").replace(/\s+/g," ").trim()));if(t){add(t[1],"b");return}
+const c=COMMON.filter(x=>x[0].test(text)).slice(0,3);
 if(c.length){add(c.map(x=>A[x[1]]?A[x[1]][1]:x[1]).join("\n\n"),"b");return}
-try{const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text})});
-if(!r.ok)throw 0;const {intents}=await r.json();const d=add("Which of these is closest to your question?","b");
+const d=add("Which of these is closest to your question?","b");
 [...new Set([...intents,"other"])].forEach(k=>d.appendChild(button(k)));log.scrollTop=log.scrollHeight}
-catch(e){add("I could not check that right now. Use the topic buttons below.","b")}}
+catch(e){thinking.remove();add("I could not check that right now. Use the topic buttons below.","b")}}
 document.getElementById("send").onclick=()=>{ask(q.value);q.value=""};
 q.onkeydown=e=>{if(e.key==="Enter"){ask(q.value);q.value=""}};
 Object.keys(A).filter(k=>k!=="other").forEach(k=>document.getElementById("chips").appendChild(button(k)));
 add("Hello. Pick a topic or type your question.","b");
+
+const recBtn=document.getElementById("rec"),recStatus=document.getElementById("recStatus");
+let mediaRecorder=null,audioChunks=[],recording=false,recStream=null;
+async function toggleRecord(){
+  if(recording){
+    if(mediaRecorder&&mediaRecorder.state!=="inactive")mediaRecorder.stop();
+    recording=false;recBtn.textContent="🎤 Record";return;
+  }
+  if(!ai.checked){recStatus.textContent="Voice questions are answered by Google Gemini: switch on smart answers first.";return}
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||typeof MediaRecorder==="undefined"){
+    recStatus.textContent="Voice recording is not supported in this browser.";return;
+  }
+  try{
+    recStream=await navigator.mediaDevices.getUserMedia({audio:true});
+    const mime=MediaRecorder.isTypeSupported("audio/webm;codecs=opus")?"audio/webm;codecs=opus":(MediaRecorder.isTypeSupported("audio/webm")?"audio/webm":"");
+    mediaRecorder=mime?new MediaRecorder(recStream,{mimeType:mime}):new MediaRecorder(recStream);
+    audioChunks=[];
+    mediaRecorder.ondataavailable=e=>{if(e.data&&e.data.size>0)audioChunks.push(e.data)};
+    mediaRecorder.onstop=async()=>{
+      if(recStream){recStream.getTracks().forEach(t=>t.stop());recStream=null}
+      const actualMime=(mediaRecorder&&mediaRecorder.mimeType)||mime||"audio/webm";
+      const blob=new Blob(audioChunks,{type:actualMime});
+      if(!blob.size){recStatus.textContent="No audio captured.";return}
+      const uMsg=add("🎤 [Voice message]","u");
+      const thinking=add("...","b");
+      recStatus.textContent="Sending audio to Gemini...";
+      try{
+        const fd=new FormData();
+        fd.append("audio",blob,"question.webm");
+        fd.append("mime_type",actualMime);
+        fd.append("history",JSON.stringify(HISTORY));
+        fd.append("use_ai","1");
+        const r=await fetch("/api/chat/audio",{method:"POST",headers:{"X-Requested-With":"fetch"},body:fd});
+        const j=await r.json().catch(()=>({}));
+        thinking.remove();
+        if(!r.ok||!j.reply){
+          add(j.error||"Could not process the audio recording.","b");
+          recStatus.textContent="";return;
+        }
+        if(j.transcript){uMsg.textContent="🎤 "+j.transcript;if(/[\u0600-\u06FF]/.test(j.transcript)){uMsg.dir="rtl";uMsg.style.textAlign="right"}}
+        const urgent=URGENT.find(x=>x[0].test(j.transcript||""));if(urgent)add(urgent[1],"b");   // emergencies first, as for typed questions
+        add(j.reply,"b");
+        HISTORY.push({role:"user",text:j.transcript||"[Voice question]"},{role:"model",text:j.reply});
+        if(HISTORY.length>10)HISTORY.splice(0,HISTORY.length-10);
+        recStatus.textContent="";
+      }catch(err){
+        thinking.remove();
+        add("Connection error while sending audio.","b");
+        recStatus.textContent="";
+      }
+    };
+    mediaRecorder.start();
+    recording=true;
+    recBtn.textContent="⏹ Stop";
+    recStatus.textContent="Recording... speak your question then click Stop.";
+  }catch(err){
+    recStatus.textContent="Microphone permission denied or unavailable.";
+  }
+}
+recBtn.onclick=toggleRecord;
+
 initNav();
 </script></body></html>

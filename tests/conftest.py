@@ -7,6 +7,7 @@ sys.path.insert(0, str(ROOT))
 os.environ["FINGERPRINT_DB"] = os.path.join(tempfile.mkdtemp(), "test.db")   # never touch the real database
 os.environ.pop("PRODUCTION", None)
 os.environ["FINGERPRINT_DATA_KEY"] = "dGVzdC1rZXktZm9yLXRlc3RzLW9ubHktMzItYnl0ZXM="  # 32-byte test key
+os.environ["FINGERPRINT_NO_LLM"] = "1"   # tests never call Google Gemini, even if a .env key is present
 
 import pytest  # noqa: E402
 import app as fp  # noqa: E402

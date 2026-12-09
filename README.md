@@ -25,22 +25,27 @@ Any Docker host (Render, etc.): **DEPLOY.md**, Dockerfile and `render.yaml` incl
 pip install -r requirements-dev.txt
 python -m pytest
 ```
-44 automated tests cover feature extraction, registration/consent, login, rate limiting, JSON-only writes,
-security headers, scoring, the two-step screening result (20 windows + tapping), data export, account deletion, the monitoring agent
-and the doctor search (including the backup map server and cache).
+56 automated tests cover feature extraction and pooling, registration/consent, login, rate limiting, JSON-only writes,
+security headers, encryption (tampering, wrong key, swapped values, old rows), the two-step screening result
+(20 windows + tapping), data export, account deletion, the monitoring agent, the doctor search (backup map server
+and cache) and the help chat (opt-in Gemini, voice upload protection). Tests never call Google.
 
 ## Security & privacy
-- **Health data encrypted at rest with AES-256-GCM** (`secure.py`): diagnosis, scores, model probabilities and
-  typing features. Random 96-bit nonce per value; associated data binds each value to its table, column and owner,
+- **Health data encrypted at rest with AES-256-GCM** (`secure.py`): diagnosis, typing features and tapping
+  counts. Random 96-bit nonce per value; associated data binds each value to its table, column and owner,
   so tampering or moving a value to another user's row is detected. Key from `FINGERPRINT_DATA_KEY`, separate
   from the session key and never stored in the database. Old plaintext rows are encrypted automatically on startup.
   (Encryption at rest: protects a stolen database file or backup; the running server holds the key.)
 - Passwords hashed with salted scrypt (Werkzeug), not plain SHA-256, which is too fast to resist guessing; 8-128 characters; sessions in signed, HTTP-only, SameSite cookies (Secure + HSTS in production).
-- All writes must be JSON, which blocks cross-site form attacks (CSRF); login/register/test/search are rate-limited.
+- All writes must be JSON, which blocks cross-site form attacks (CSRF); the one voice upload needs a custom header
+  instead. Login, register, tests, tapping, search, chat, voice and the agent are rate-limited; login takes the same
+  time whether or not the email exists.
 - Content-Security-Policy, X-Frame-Options, nosniff, Referrer-Policy and Permissions-Policy headers on every response.
 - Consent (18+, privacy notice) required at sign-up and recorded. `/privacy` explains what is stored.
 - `/account`: download all your data as JSON, or delete your account and every record permanently.
 - Only key timings and left/right/space are stored, never which keys; locations are never saved.
+- Help chat questions are not stored. Only with "smart answers" switched on do they (or a voice recording) go to
+  Google Gemini, which on the free API tier may keep them to improve its products; the page says so.
 
 ## Pages
 - `/`           Home + typing test (login required to run it)
@@ -56,8 +61,9 @@ and the doctor search (including the backup map server and cache).
 - `/stories`    community stories (share, report, delete; pinned cited story)
 - `/tapping`    step 2 of the screening result: the 2-minute finger-tapping test
 - `/chat`       Ask: help chat about Parkinson's. A small model (`chatbot.py`: TF-IDF character n-grams + Naive Bayes,
-                trained on the hand-written `chat_intents.csv`) suggests the 2 closest topics; answers are pre-written
-                and cited (NINDS, Mayo Clinic); urgent messages (falls, self-harm) get emergency advice first; nothing is stored
+                trained on the hand-written `chat_intents.csv`) suggests the 2 closest topics with pre-written, cited answers
+                (NINDS, Mayo Clinic). Opt-in "smart answers" (typed or voice) come from Google Gemini (`GEMINI_API_KEY`,
+                model `gemini-3.5-flash-lite`); urgent messages (falls, self-harm) get emergency advice first; nothing is stored
 - `/healthz`    health check used by the hosting platform
 - `/doctors`    Find a doctor: warning signs worth checking, then nearby neurology services, hospitals and
                 clinics ranked by specialty and distance (OpenStreetMap data fetched by the server via

@@ -7,3 +7,4 @@ models/
 .DS_Store
 .pytest_cache/
 .pa_token
+.env

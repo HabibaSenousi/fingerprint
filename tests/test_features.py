@@ -1,5 +1,4 @@
 """Feature extraction: the same definitions as the week 9 notebook."""
-import numpy as np
 from conftest import typing
 from features import FEATURES, WINDOW, events_to_frame, window_features
 

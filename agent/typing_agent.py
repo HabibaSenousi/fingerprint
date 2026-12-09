@@ -12,7 +12,7 @@ PRIVACY BY DESIGN
   * Keystrokes made while Ctrl / Alt / Win are held (shortcuts) are ignored.
   * Pause / resume anytime with  Ctrl+Alt+P  (use it before typing passwords).
 """
-import argparse, json, os, queue, ssl, sys, threading, time, urllib.error, urllib.request
+import argparse, json, os, queue, ssl, threading, time, urllib.error, urllib.request
 
 try:  # Python from python.org on macOS ships without root certificates -> use certifi's bundle when available
     import certifi

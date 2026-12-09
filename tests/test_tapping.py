@@ -2,7 +2,6 @@
 import random
 import sqlite3
 
-import numpy as np
 
 import app as fp
 from conftest import typing
