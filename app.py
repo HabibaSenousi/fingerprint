@@ -294,14 +294,18 @@ def healthz():
     return jsonify(ok=True, screening_model=FUSION.get("version"))
 
 # ---------------- typing test (step 1 of the screening) ----------------
+MIN_TEST_KEYS = 250   # the test page keeps Finish locked until this many keystrokes (same number in static/index.html)
+
 @app.post("/api/test")
 @login_required
 def run_test():
     j = request.get_json(silent=True) or {}
     df = events_to_frame(j.get("events"))
+    if len(df) < MIN_TEST_KEYS:
+        return jsonify(error=f"Type at least {MIN_TEST_KEYS} keystrokes, then try again."), 422
     feats = window_features(df)
     if feats.empty:
-        return jsonify(error="Not enough usable data. Type at least ~250 characters using both hands (and spaces), then try again."), 422
+        return jsonify(error="Not enough usable data. Use both hands and the space bar, then try again."), 422
     wf = feats[FEATURES].round(4).values.tolist()
     avg = {k: round(float(feats[k].mean()), 4) for k in FEATURES}
     secs = float(j.get("seconds") or 0)

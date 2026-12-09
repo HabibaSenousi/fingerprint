@@ -62,6 +62,15 @@ def test_protected_routes_need_login(client):
 # ---------- typing test (step 1 of the screening) ----------
 def test_too_little_typing_is_rejected(client, user):
     assert client.post("/api/test", json={"events": typing(150), "seconds": 30}).status_code == 422
+    r = client.post("/api/test", json={"events": typing(240), "seconds": 60})       # a full window, but under 250 keys
+    assert r.status_code == 422 and "250 keystrokes" in r.get_json()["error"]
+    assert client.post("/api/test", json={"events": typing(250), "seconds": 60}).status_code == 200
+
+
+def test_one_handed_typing_is_rejected(client, user):
+    one_hand = [{"h": "L", "d": i * 150.0, "u": i * 150.0 + 90} for i in range(300)]
+    r = client.post("/api/test", json={"events": one_hand, "seconds": 60})
+    assert r.status_code == 422 and "both hands" in r.get_json()["error"]
 
 
 def test_typing_step_counts_windows_and_gives_no_typing_only_score(client, user):

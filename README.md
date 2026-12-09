@@ -25,7 +25,7 @@ Any Docker host (Render, etc.): **DEPLOY.md**, Dockerfile and `render.yaml` incl
 pip install -r requirements-dev.txt
 python -m pytest
 ```
-56 automated tests cover feature extraction and pooling, registration/consent, login, rate limiting, JSON-only writes,
+57 automated tests cover feature extraction and pooling, the 250-keystroke minimum, registration/consent, login, rate limiting, JSON-only writes,
 security headers, encryption (tampering, wrong key, swapped values, old rows), the two-step screening result
 (20 windows + tapping), data export, account deletion, the monitoring agent, the doctor search (backup map server
 and cache) and the help chat (opt-in Gemini, voice upload protection). Tests never call Google.
